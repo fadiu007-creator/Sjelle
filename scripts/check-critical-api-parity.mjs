@@ -98,7 +98,7 @@ assert.ok(dispatchBody.includes("order by doc.document_type,doc.created_at desc,
 assert.ok(dispatchBody.includes("pending.status='offered'") && dispatchBody.includes("limit 1 for update of d skip locked"), "dispatch must preserve exclusive offer selection");
 assert.ok(dispatchGpsMigration.includes("revoke all on function public.sjelle_offer_next_driver(text,uuid) from public, anon, authenticated") && dispatchGpsMigration.includes("grant execute on function public.sjelle_offer_next_driver(text,uuid) to service_role"), "dispatch RPC must remain service-role-only");
 
-const dispatchSerializationMigration = readFileSync("supabase/migrations/20261129090000_sjelle_serialize_dispatch_and_offer_acceptance.sql", "utf8");
+const dispatchSerializationMigration = readFileSync("supabase/migrations/20261129091818_sjelle_serialize_dispatch_and_offer_acceptance.sql", "utf8");
 const normalizedDispatchMigration = dispatchSerializationMigration.replace(/\s+/g, " ");
 assert.ok(dispatchSerializationMigration.includes("sjelle_driver_offers_one_pending_per_ride_idx") && dispatchSerializationMigration.includes("sjelle_driver_offers_one_pending_per_delivery_idx"), "the database must enforce at most one outstanding offer per ride or delivery");
 assert.ok(normalizedDispatchMigration.includes("where job_kind = 'ride' and ride_id is not null and status = 'offered'") && normalizedDispatchMigration.includes("where job_kind = 'delivery' and delivery_job_id is not null and status = 'offered'"), "pending-offer uniqueness must be scoped to the correct job kind and active offer state");
