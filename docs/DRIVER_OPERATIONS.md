@@ -43,9 +43,13 @@ Driver availability now uses the service-role-only RPC `sjelle_set_driver_availa
 
 Database triggers `sjelle_guard_ride_driver_assignment` and `sjelle_guard_delivery_driver_assignment` lock that same driver row before a job assignment. They reject assignment if the driver is offline, unapproved, in the wrong mode, or already assigned to another active job. This shared row lock serializes availability changes and assignment attempts.
 
+The dispatch database also enforces a single outstanding offer per driver across both ride and delivery modes. A partial unique index prevents parallel pending offers, expired offers are transitioned out before a driver is reused, and successful acceptance withdraws any other pending offers belonging to that driver. Changes to online state, selected mode or city immediately withdraw offers created under the previous availability snapshot. This prevents stale offer cards from surviving an offline action or mode/city switch.
+
 - [ ] Run API tests and type-check after the latest commits.
 - [ ] Verify both RPC execution grants remain limited to `service_role`.
 - [ ] In staging, test simultaneous availability-off and offer acceptance; exactly one operation must win safely.
+- [ ] Verify going offline or changing Ride/Delivery mode withdraws every pending offer for that driver.
+- [ ] Verify a driver cannot receive two outstanding offers across ride and delivery jobs, including when an earlier offer has expired but has not yet been cleaned up.
 - [ ] Test that an active ride blocks delivery assignment and an active delivery blocks ride assignment.
 - [ ] Confirm the driver can go offline and switch modes after the active job reaches a terminal state.
 

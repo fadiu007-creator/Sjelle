@@ -98,9 +98,14 @@ assert.ok(dispatchBody.includes("order by doc.document_type,doc.created_at desc,
 assert.ok(dispatchBody.includes("pending.status='offered'") && dispatchBody.includes("limit 1 for update of d skip locked"), "dispatch must preserve exclusive offer selection");
 assert.ok(dispatchGpsMigration.includes("revoke all on function public.sjelle_offer_next_driver(text,uuid) from public, anon, authenticated") && dispatchGpsMigration.includes("grant execute on function public.sjelle_offer_next_driver(text,uuid) to service_role"), "dispatch RPC must remain service-role-only");
 
-const dispatchSerializationMigration = readFileSync("supabase/migrations/20261129091818_sjelle_serialize_dispatch_and_offer_acceptance.sql", "utf8");
+const dispatchSerializationMigration = readFileSync("supabase/migrations/20261129093000_sjelle_single_flight_driver_offers.sql", "utf8");
 const normalizedDispatchMigration = dispatchSerializationMigration.replace(/\s+/g, " ");
 assert.ok(dispatchSerializationMigration.includes("sjelle_driver_offers_one_pending_per_ride_idx") && dispatchSerializationMigration.includes("sjelle_driver_offers_one_pending_per_delivery_idx"), "the database must enforce at most one outstanding offer per ride or delivery");
+assert.ok(dispatchSerializationMigration.includes("sjelle_driver_offers_one_pending_per_driver_idx"), "the database must enforce at most one outstanding offer per driver across rides and deliveries");
+assert.ok(normalizedDispatchMigration.includes("on public.sjelle_driver_offers (driver_id) where status = 'offered'"), "driver-wide pending-offer uniqueness must cover every offered row");
+const expiredOffersBeforeDriverIndex = normalizedDispatchMigration.indexOf("update public.sjelle_driver_offers set status = 'expired' where status = 'offered' and expires_at <= now()");
+const driverOfferIndexPosition = normalizedDispatchMigration.indexOf("create unique index if not exists sjelle_driver_offers_one_pending_per_driver_idx");
+assert.ok(expiredOffersBeforeDriverIndex >= 0 && expiredOffersBeforeDriverIndex < driverOfferIndexPosition, "expired offered rows must be released before the driver-wide unique index is created");
 assert.ok(normalizedDispatchMigration.includes("where job_kind = 'ride' and ride_id is not null and status = 'offered'") && normalizedDispatchMigration.includes("where job_kind = 'delivery' and delivery_job_id is not null and status = 'offered'"), "pending-offer uniqueness must be scoped to the correct job kind and active offer state");
 const serializedDispatchStart = dispatchSerializationMigration.indexOf("create or replace function public.sjelle_offer_next_driver(");
 const serializedDispatchEnd = dispatchSerializationMigration.indexOf("$function$;", serializedDispatchStart);
@@ -115,6 +120,8 @@ const dispatchExpireStale = normalizedDispatchBody.indexOf("update public.sjelle
 const dispatchInsertOffer = normalizedDispatchBody.indexOf("insert into public.sjelle_driver_offers", dispatchExpireStale);
 assert.ok(dispatchLockCall >= 0 && dispatchJobLock > dispatchLockCall && dispatchPendingCheck > dispatchJobLock && dispatchCandidateLock > dispatchPendingCheck && dispatchExpireStale > dispatchCandidateLock && dispatchInsertOffer > dispatchExpireStale, "dispatch must serialize by job, return an existing pending offer, lock an eligible driver, expire stale offers, then insert");
 assert.ok(normalizedDispatchBody.includes("limit 1 for update of d skip locked"), "concurrent dispatches for different jobs must continue to skip locked driver profiles");
+const selectedDriverExpiryPosition = normalizedDispatchBody.indexOf("update public.sjelle_driver_offers set status = 'expired' where driver_id = v_driver_id and status = 'offered' and expires_at <= now()");
+assert.ok(selectedDriverExpiryPosition > dispatchCandidateLock && selectedDriverExpiryPosition < dispatchInsertOffer, "dispatch must expire the selected driver's stale offer before inserting a new offer");
 for (const predicate of [
   "l.recorded_at >= now() - interval '2 minutes'",
   "l.recorded_at <= now() + interval '15 seconds'",
@@ -136,6 +143,16 @@ const responseProfileLock = normalizedResponseBody.indexOf("from public.sjelle_d
 const responseOfferLock = normalizedResponseBody.indexOf("from public.sjelle_driver_offers", responseProfileLock);
 assert.ok(responseLockCall >= 0 && responseJobLock > responseLockCall && responseJobRowLock > responseJobLock && responseProfileLock > responseJobRowLock && responseOfferLock > responseProfileLock, "offer response must lock the job, then driver profile, then offer to avoid deadlocks with evidence reconciliation");
 assert.ok(normalizedResponseBody.includes("return jsonb_build_object('status', 'job_not_available')") && normalizedResponseBody.includes("status = 'withdrawn'"), "stale offers must be withdrawn and returned as a non-success business result");
+const acceptedDriverOfferWithdrawals = normalizedResponseBody.match(/where driver_id = p_driver_id and id <> v_offer.id and status = 'offered'/g) || [];
+assert.equal(acceptedDriverOfferWithdrawals.length, 2, "accepting either a ride or delivery must withdraw every other pending offer owned by that driver");
+const availabilityReconcileStart = dispatchSerializationMigration.indexOf("create or replace function public.sjelle_reconcile_dispatch_after_profile_availability()");
+const availabilityReconcileEnd = dispatchSerializationMigration.indexOf("$function$;", availabilityReconcileStart);
+assert.ok(availabilityReconcileStart >= 0 && availabilityReconcileEnd > availabilityReconcileStart, "driver availability changes must reconcile outstanding offers");
+const availabilityReconcileBody = dispatchSerializationMigration.slice(availabilityReconcileStart, availabilityReconcileEnd);
+assert.ok(availabilityReconcileBody.includes("old.online is distinct from new.online") && availabilityReconcileBody.includes("old.selected_mode is distinct from new.selected_mode") && availabilityReconcileBody.includes("old.city_id is distinct from new.city_id"), "offline, mode and city changes must invalidate pending offers");
+assert.ok(availabilityReconcileBody.includes("sjelle_reconcile_driver_dispatch_after_readiness_change(new.user_id, true)"), "availability reconciliation must use the existing serialized driver-profile helper");
+assert.ok(normalizedDispatchMigration.includes("after update of online, selected_mode, city_id on public.sjelle_driver_profiles"), "availability reconciliation trigger must cover all dispatch-relevant profile changes");
+assert.ok(normalizedDispatchMigration.includes("revoke all on function public.sjelle_reconcile_dispatch_after_profile_availability() from public, anon, authenticated, service_role"), "availability trigger helper must not be exposed as an RPC");
 assert.ok(normalizedDispatchMigration.includes("grant execute on function public.sjelle_respond_driver_offer(uuid, uuid, text) to service_role"), "offer response RPC must remain service-role-only");
 assert.ok(normalizedDispatchMigration.includes("grant execute on function public.sjelle_offer_next_driver(text, uuid) to service_role"), "dispatch RPC must remain service-role-only");
 assert.ok(driverJs.includes('result.data?.status==="job_not_available"') && driverJs.includes('result.data?.status==="expired"'), "driver portal must not falsely confirm stale or expired offers");
