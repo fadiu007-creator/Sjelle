@@ -98,7 +98,7 @@ assert.ok(dispatchBody.includes("order by doc.document_type,doc.created_at desc,
 assert.ok(dispatchBody.includes("pending.status='offered'") && dispatchBody.includes("limit 1 for update of d skip locked"), "dispatch must preserve exclusive offer selection");
 assert.ok(dispatchGpsMigration.includes("revoke all on function public.sjelle_offer_next_driver(text,uuid) from public, anon, authenticated") && dispatchGpsMigration.includes("grant execute on function public.sjelle_offer_next_driver(text,uuid) to service_role"), "dispatch RPC must remain service-role-only");
 
-const dispatchSerializationMigration = readFileSync("supabase/migrations/20261129093000_sjelle_single_flight_driver_offers.sql", "utf8");
+const dispatchSerializationMigration = readFileSync("supabase/migrations/20261129093707_sjelle_single_flight_driver_offers.sql", "utf8");
 const normalizedDispatchMigration = dispatchSerializationMigration.replace(/\s+/g, " ");
 assert.ok(dispatchSerializationMigration.includes("sjelle_driver_offers_one_pending_per_ride_idx") && dispatchSerializationMigration.includes("sjelle_driver_offers_one_pending_per_delivery_idx"), "the database must enforce at most one outstanding offer per ride or delivery");
 assert.ok(dispatchSerializationMigration.includes("sjelle_driver_offers_one_pending_per_driver_idx"), "the database must enforce at most one outstanding offer per driver across rides and deliveries");
