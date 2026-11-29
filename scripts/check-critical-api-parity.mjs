@@ -99,43 +99,46 @@ assert.ok(dispatchBody.includes("pending.status='offered'") && dispatchBody.incl
 assert.ok(dispatchGpsMigration.includes("revoke all on function public.sjelle_offer_next_driver(text,uuid) from public, anon, authenticated") && dispatchGpsMigration.includes("grant execute on function public.sjelle_offer_next_driver(text,uuid) to service_role"), "dispatch RPC must remain service-role-only");
 
 const dispatchSerializationMigration = readFileSync("supabase/migrations/20261129090000_sjelle_serialize_dispatch_and_offer_acceptance.sql", "utf8");
+const normalizedDispatchMigration = dispatchSerializationMigration.replace(/\\s+/g, " ");
 assert.ok(dispatchSerializationMigration.includes("sjelle_driver_offers_one_pending_per_ride_idx") && dispatchSerializationMigration.includes("sjelle_driver_offers_one_pending_per_delivery_idx"), "the database must enforce at most one outstanding offer per ride or delivery");
-assert.ok(dispatchSerializationMigration.includes("where job_kind = 'ride' and ride_id is not null and status = 'offered'") && dispatchSerializationMigration.includes("where job_kind = 'delivery' and delivery_job_id is not null and status = 'offered'"), "pending-offer uniqueness must be scoped to the correct job kind and active offer state");
+assert.ok(normalizedDispatchMigration.includes("where job_kind = 'ride' and ride_id is not null and status = 'offered'") && normalizedDispatchMigration.includes("where job_kind = 'delivery' and delivery_job_id is not null and status = 'offered'"), "pending-offer uniqueness must be scoped to the correct job kind and active offer state");
 const serializedDispatchStart = dispatchSerializationMigration.indexOf("create or replace function public.sjelle_offer_next_driver(");
 const serializedDispatchEnd = dispatchSerializationMigration.indexOf("$function$;", serializedDispatchStart);
 assert.ok(serializedDispatchStart >= 0 && serializedDispatchEnd > serializedDispatchStart, "dispatch serialization migration must replace the authoritative offer-selection function");
 const serializedDispatchBody = dispatchSerializationMigration.slice(serializedDispatchStart, serializedDispatchEnd);
-const dispatchJobLock = serializedDispatchBody.indexOf("pg_advisory_xact_lock(hashtextextended('sjelle_dispatch_job:' || p_job_kind || ':' || p_job_id::text, 0))");
-const dispatchPendingCheck = serializedDispatchBody.indexOf("where o.job_kind = p_job_kind");
-const dispatchCandidateLock = serializedDispatchBody.indexOf("select d.user_id into v_driver_id");
-const dispatchExpireStale = serializedDispatchBody.indexOf("update public.sjelle_driver_offers", dispatchCandidateLock);
-const dispatchInsertOffer = serializedDispatchBody.indexOf("insert into public.sjelle_driver_offers", dispatchExpireStale);
+const normalizedDispatchBody = serializedDispatchBody.replace(/\\s+/g, " ");
+const dispatchJobLock = normalizedDispatchBody.indexOf("pg_advisory_xact_lock( hashtextextended('sjelle_dispatch_job:' || p_job_kind || ':' || p_job_id::text, 0) )");
+const dispatchPendingCheck = normalizedDispatchBody.indexOf("where o.job_kind = p_job_kind");
+const dispatchCandidateLock = normalizedDispatchBody.indexOf("select d.user_id into v_driver_id");
+const dispatchExpireStale = normalizedDispatchBody.indexOf("update public.sjelle_driver_offers", dispatchCandidateLock);
+const dispatchInsertOffer = normalizedDispatchBody.indexOf("insert into public.sjelle_driver_offers", dispatchExpireStale);
 assert.ok(dispatchJobLock >= 0 && dispatchPendingCheck > dispatchJobLock && dispatchCandidateLock > dispatchPendingCheck && dispatchExpireStale > dispatchCandidateLock && dispatchInsertOffer > dispatchExpireStale, "dispatch must serialize by job, return an existing pending offer, lock an eligible driver, expire stale offers, then insert");
-assert.ok(serializedDispatchBody.includes("limit 1 for update of d skip locked"), "concurrent dispatches for different jobs must continue to skip locked driver profiles");
+assert.ok(normalizedDispatchBody.includes("limit 1 for update of d skip locked"), "concurrent dispatches for different jobs must continue to skip locked driver profiles");
 for (const predicate of [
-  "l.recorded_at >= now()-interval '2 minutes'",
-  "l.recorded_at <= now()+interval '15 seconds'",
+  "l.recorded_at >= now() - interval '2 minutes'",
+  "l.recorded_at <= now() + interval '15 seconds'",
   "l.latitude between 41.7 and 43.4",
   "l.longitude between 19.7 and 22.0",
   "l.accuracy_m between 0 and 1500",
-  "order by doc.document_type,doc.created_at desc,doc.id desc",
-]) assert.ok(serializedDispatchBody.includes(predicate), "serialized dispatch must preserve the existing GPS and latest-document eligibility guard: " + predicate);
+  "order by doc.document_type, doc.created_at desc, doc.id desc",
+]) assert.ok(normalizedDispatchBody.includes(predicate), "serialized dispatch must preserve the existing GPS and latest-document eligibility guard: " + predicate);
 
 const serializedResponseStart = dispatchSerializationMigration.indexOf("create or replace function public.sjelle_respond_driver_offer(");
 const serializedResponseEnd = dispatchSerializationMigration.indexOf("$function$;", serializedResponseStart);
 assert.ok(serializedResponseStart >= 0 && serializedResponseEnd > serializedResponseStart, "offer acceptance migration must replace the authoritative response function");
 const serializedResponseBody = dispatchSerializationMigration.slice(serializedResponseStart, serializedResponseEnd);
-const responseJobLock = serializedResponseBody.indexOf("pg_advisory_xact_lock(hashtextextended('sjelle_dispatch_job:' || v_job_kind || ':' || v_job_id::text, 0))");
-const responseJobRowLock = serializedResponseBody.indexOf("for update;", responseJobLock);
-const responseProfileLock = serializedResponseBody.indexOf("from public.sjelle_driver_profiles", responseJobRowLock);
-const responseOfferLock = serializedResponseBody.indexOf("from public.sjelle_driver_offers", responseProfileLock);
+const normalizedResponseBody = serializedResponseBody.replace(/\\s+/g, " ");
+const responseJobLock = normalizedResponseBody.indexOf("pg_advisory_xact_lock( hashtextextended('sjelle_dispatch_job:' || v_job_kind || ':' || v_job_id::text, 0) )");
+const responseJobRowLock = normalizedResponseBody.indexOf("for update;", responseJobLock);
+const responseProfileLock = normalizedResponseBody.indexOf("from public.sjelle_driver_profiles", responseJobRowLock);
+const responseOfferLock = normalizedResponseBody.indexOf("from public.sjelle_driver_offers", responseProfileLock);
 assert.ok(responseJobLock >= 0 && responseJobRowLock > responseJobLock && responseProfileLock > responseJobRowLock && responseOfferLock > responseProfileLock, "offer response must lock the job, then driver profile, then offer to avoid deadlocks with evidence reconciliation");
-assert.ok(serializedResponseBody.includes("return jsonb_build_object('status','job_not_available')") && serializedResponseBody.includes("status='withdrawn'"), "stale offers must be withdrawn and returned as a non-success business result");
-assert.ok(dispatchSerializationMigration.includes("grant execute on function public.sjelle_respond_driver_offer(p_driver_id uuid, p_offer_id uuid, p_response text) to service_role"), "offer response RPC must remain service-role-only");
-assert.ok(dispatchSerializationMigration.includes("grant execute on function public.sjelle_offer_next_driver(p_job_kind text, p_job_id uuid) to service_role"), "dispatch RPC must remain service-role-only");
-assert.ok(nextDriver.includes('result.data?.status==="job_not_available"') && nextDriver.includes('result.data?.status==="expired"'), "driver portal must not falsely confirm stale or expired offers");
-assert.ok(nextHtml.includes("driver-dispatch-serialization-20261129"), "driver portal must invalidate cached dispatch-response logic");
-assert.ok(nextSmoke.includes('status: "job_not_available"') && nextSmoke.includes("Puna nuk është më e disponueshme. Oferta u hoq nga lista."), "browser smoke must cover a stale offer response without false acceptance");
+assert.ok(normalizedResponseBody.includes("return jsonb_build_object('status', 'job_not_available')") && normalizedResponseBody.includes("status = 'withdrawn'"), "stale offers must be withdrawn and returned as a non-success business result");
+assert.ok(normalizedDispatchMigration.includes("grant execute on function public.sjelle_respond_driver_offer(uuid, uuid, text) to service_role"), "offer response RPC must remain service-role-only");
+assert.ok(normalizedDispatchMigration.includes("grant execute on function public.sjelle_offer_next_driver(text, uuid) to service_role"), "dispatch RPC must remain service-role-only");
+assert.ok(driverJs.includes('result.data?.status==="job_not_available"') && driverJs.includes('result.data?.status==="expired"'), "driver portal must not falsely confirm stale or expired offers");
+assert.ok(driverHtml.includes("driver-dispatch-serialization-20261129"), "driver portal must invalidate cached dispatch-response logic");
+assert.ok(driverBrowserSmoke.includes('status: "job_not_available"') && driverBrowserSmoke.includes("Puna nuk është më e disponueshme. Oferta u hoq nga lista."), "browser smoke must cover a stale offer response without false acceptance");
 
 console.log("Critical API/Edge Function and admin activation parity checks passed.");
 
