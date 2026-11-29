@@ -323,7 +323,7 @@ begin
 
   if v_profile.review_status::text <> 'approved'
      or not v_profile.online
-     or v_profile.selected_mode::text <> case when v_job_kind = 'ride' then 'ride' else 'delivery' end
+     or v_profile.selected_mode::text <> (case when v_job_kind = 'ride' then 'ride' else 'delivery' end)
      or v_profile.city_id is distinct from v_city_id then
     raise exception using errcode = 'P0001', message = 'DRIVER_NOT_AVAILABLE';
   end if;
