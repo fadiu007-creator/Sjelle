@@ -99,14 +99,14 @@ assert.ok(dispatchBody.includes("pending.status='offered'") && dispatchBody.incl
 assert.ok(dispatchGpsMigration.includes("revoke all on function public.sjelle_offer_next_driver(text,uuid) from public, anon, authenticated") && dispatchGpsMigration.includes("grant execute on function public.sjelle_offer_next_driver(text,uuid) to service_role"), "dispatch RPC must remain service-role-only");
 
 const dispatchSerializationMigration = readFileSync("supabase/migrations/20261129090000_sjelle_serialize_dispatch_and_offer_acceptance.sql", "utf8");
-const normalizedDispatchMigration = dispatchSerializationMigration.replace(/\\s+/g, " ");
+const normalizedDispatchMigration = dispatchSerializationMigration.replace(/\s+/g, " ");
 assert.ok(dispatchSerializationMigration.includes("sjelle_driver_offers_one_pending_per_ride_idx") && dispatchSerializationMigration.includes("sjelle_driver_offers_one_pending_per_delivery_idx"), "the database must enforce at most one outstanding offer per ride or delivery");
 assert.ok(normalizedDispatchMigration.includes("where job_kind = 'ride' and ride_id is not null and status = 'offered'") && normalizedDispatchMigration.includes("where job_kind = 'delivery' and delivery_job_id is not null and status = 'offered'"), "pending-offer uniqueness must be scoped to the correct job kind and active offer state");
 const serializedDispatchStart = dispatchSerializationMigration.indexOf("create or replace function public.sjelle_offer_next_driver(");
 const serializedDispatchEnd = dispatchSerializationMigration.indexOf("$function$;", serializedDispatchStart);
 assert.ok(serializedDispatchStart >= 0 && serializedDispatchEnd > serializedDispatchStart, "dispatch serialization migration must replace the authoritative offer-selection function");
 const serializedDispatchBody = dispatchSerializationMigration.slice(serializedDispatchStart, serializedDispatchEnd);
-const normalizedDispatchBody = serializedDispatchBody.replace(/\\s+/g, " ");
+const normalizedDispatchBody = serializedDispatchBody.replace(/\s+/g, " ");
 const dispatchJobLock = normalizedDispatchBody.indexOf("pg_advisory_xact_lock( hashtextextended('sjelle_dispatch_job:' || p_job_kind || ':' || p_job_id::text, 0) )");
 const dispatchPendingCheck = normalizedDispatchBody.indexOf("where o.job_kind = p_job_kind");
 const dispatchCandidateLock = normalizedDispatchBody.indexOf("select d.user_id into v_driver_id");
@@ -127,7 +127,7 @@ const serializedResponseStart = dispatchSerializationMigration.indexOf("create o
 const serializedResponseEnd = dispatchSerializationMigration.indexOf("$function$;", serializedResponseStart);
 assert.ok(serializedResponseStart >= 0 && serializedResponseEnd > serializedResponseStart, "offer acceptance migration must replace the authoritative response function");
 const serializedResponseBody = dispatchSerializationMigration.slice(serializedResponseStart, serializedResponseEnd);
-const normalizedResponseBody = serializedResponseBody.replace(/\\s+/g, " ");
+const normalizedResponseBody = serializedResponseBody.replace(/\s+/g, " ");
 const responseJobLock = normalizedResponseBody.indexOf("pg_advisory_xact_lock( hashtextextended('sjelle_dispatch_job:' || v_job_kind || ':' || v_job_id::text, 0) )");
 const responseJobRowLock = normalizedResponseBody.indexOf("for update;", responseJobLock);
 const responseProfileLock = normalizedResponseBody.indexOf("from public.sjelle_driver_profiles", responseJobRowLock);
