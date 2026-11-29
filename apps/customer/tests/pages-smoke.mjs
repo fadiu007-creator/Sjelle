@@ -819,6 +819,43 @@ try {
   await driverOfferPage.close();
   console.log("PASS driver offer acceptance retries reuse the same idempotency key and exact response after an ambiguous failure");
 
+  const staleOfferPage = await browser.newPage({ viewport: { width: 1365, height: 900 } });
+  staleOfferPage.on("pageerror", error => pageErrors.push(error.message));
+  await staleOfferPage.addInitScript(() => {
+    sessionStorage.setItem("sjelle.session", JSON.stringify({ access_token: "sjelle-driver-stale-offer-smoke-token" }));
+  });
+  const staleOfferId = "99999999-9999-4999-8999-999999999999";
+  let staleOfferVisible = true;
+  await staleOfferPage.route(`${apiOrigin}/**`, async route => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname.replace("/functions/v1/sjelle-api/api/v1", "");
+    const respond = (status, payload) => route.fulfill({
+      status, contentType: "application/json", body: JSON.stringify(payload),
+    });
+    if (pathname === "/cities") return respond(200, { data: [{ slug: "ferizaj", name: "Ferizaj", active: true }] });
+    if (pathname === "/driver/me") return respond(200, { data: {
+      profile: { user_id: "smoke-driver", review_status: "approved", city_id: "smoke-city", online: true, selected_mode: "ride" },
+      vehicles: [], documents: [],
+    } });
+    if (pathname === "/driver/offers") return respond(200, { data: staleOfferVisible ? [{
+      id: staleOfferId, job_kind: "ride",
+      job: { pickup_label: "Qendra", destination_label: "Stacioni", quoted_amount_cents: 500 },
+    }] : [] });
+    if (pathname === "/driver/jobs") return respond(200, { data: { rides: [], deliveries: [] } });
+    if (pathname === `/driver/offers/${staleOfferId}/respond` && request.method() === "POST") {
+      staleOfferVisible = false;
+      return respond(200, { data: { status: "job_not_available", replayed: false } });
+    }
+    return respond(404, { error: { code: "NOT_FOUND" } });
+  });
+  await staleOfferPage.goto(new URL("driver/", baseUrl).toString(), { waitUntil: "domcontentloaded", timeout: 30000 });
+  await staleOfferPage.getByRole("button", { name: "Prano" }).waitFor({ state: "visible", timeout: 15000 });
+  await staleOfferPage.getByRole("button", { name: "Prano" }).click();
+  await staleOfferPage.locator("#driver-alert").getByText("Puna nuk është më e disponueshme. Oferta u hoq nga lista.").waitFor({ state: "visible", timeout: 15000 });
+  assert.equal(await staleOfferPage.locator("#driver-alert").getAttribute("data-kind"), "error", "a stale offer must not be shown as accepted");
+  await staleOfferPage.close();
+  console.log("PASS stale driver offers are reported as unavailable instead of falsely confirming acceptance");
+
   const customerCancelPage = await browser.newPage({ viewport: { width: 1365, height: 900 } });
   customerCancelPage.on("pageerror", error => pageErrors.push(error.message));
   customerCancelPage.on("dialog", dialog => dialog.accept());

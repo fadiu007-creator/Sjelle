@@ -148,6 +148,19 @@ function renderOffers(){
       showAlert("Shërbimi në këtë qytet është çaktivizuar. Oferta nuk mund të pranohet.","error");
       return;
      }
+     if(result.data?.status==="job_not_available"){
+      showAlert("Puna nuk është më e disponueshme. Oferta u hoq nga lista.","error");
+      return;
+     }
+     if(result.data?.status==="expired"){
+      showAlert("Oferta ka skaduar. Lista u rifreskua.","error");
+      return;
+     }
+     const expectedStatus=answer==="accept"?"accepted":"rejected";
+     if(result.data?.status!==expectedStatus){
+      showAlert("Serveri nuk e konfirmoi pranimin ose refuzimin e ofertës. Rifresko listën.","error");
+      return;
+     }
      showAlert(answer==="accept"?"Oferta u pranua.":"Oferta u refuzua.","success");
     }catch(err){
      actionButtons.forEach(button=>button.disabled=false);
