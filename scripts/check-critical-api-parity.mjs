@@ -99,6 +99,9 @@ assert.ok(dispatchBody.includes("pending.status='offered'") && dispatchBody.incl
 assert.ok(dispatchGpsMigration.includes("revoke all on function public.sjelle_offer_next_driver(text,uuid) from public, anon, authenticated") && dispatchGpsMigration.includes("grant execute on function public.sjelle_offer_next_driver(text,uuid) to service_role"), "dispatch RPC must remain service-role-only");
 
 const dispatchSerializationMigration = readFileSync("supabase/migrations/20261129093707_sjelle_single_flight_driver_offers.sql", "utf8");
+const driverOfferPrivilegeMigration = readFileSync("supabase/migrations/20261129095000_sjelle_read_only_driver_offer_table.sql", "utf8");
+const normalizedDriverOfferPrivilegeMigration = driverOfferPrivilegeMigration.replace(/\\s+/g, " ");
+assert.ok(normalizedDriverOfferPrivilegeMigration.includes("revoke all on table public.sjelle_driver_offers from service_role") && normalizedDriverOfferPrivilegeMigration.includes("grant select on table public.sjelle_driver_offers to service_role"), "service_role must have read-only direct access to offers; all mutations must use locked RPCs");
 const normalizedDispatchMigration = dispatchSerializationMigration.replace(/\s+/g, " ");
 assert.ok(dispatchSerializationMigration.includes("sjelle_driver_offers_one_pending_per_ride_idx") && dispatchSerializationMigration.includes("sjelle_driver_offers_one_pending_per_delivery_idx"), "the database must enforce at most one outstanding offer per ride or delivery");
 assert.ok(dispatchSerializationMigration.includes("sjelle_driver_offers_one_pending_per_driver_idx"), "the database must enforce at most one outstanding offer per driver across rides and deliveries");
