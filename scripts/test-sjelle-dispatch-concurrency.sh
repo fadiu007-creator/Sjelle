@@ -1,0 +1,396 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  exit 1
+}
+
+# This harness must only run against its disposable local PostgreSQL service.
+if [[ "\${PGHOST:-}" != "127.0.0.1" || "\${PGDATABASE:-}" != "sjelle_ci" ]]; then
+  fail "refusing to run outside PGHOST=127.0.0.1 / PGDATABASE=sjelle_ci"
+fi
+
+ROOT="$(cd "$(dirname "\${BASH_SOURCE[0]}")/.." && pwd)"
+MIGRATION="$ROOT/supabase/migrations/20261129093707_sjelle_single_flight_driver_offers.sql"
+[[ -f "$MIGRATION" ]] || fail "missing production migration: $MIGRATION"
+command -v psql >/dev/null 2>&1 || fail "psql is required"
+
+PSQL=(psql -X -v ON_ERROR_STOP=1)
+SERVER_MAJOR="$("\${PSQL[@]}" -Atq -c "select current_setting('server_version_num')::integer / 10000")"
+[[ "$SERVER_MAJOR" == "17" ]] || fail "expected PostgreSQL 17, found major version $SERVER_MAJOR"
+
+# Minimal isolated schema required to execute the actual production dispatch
+# and offer-response functions. All fixtures exist only in the CI service DB.
+"\${PSQL[@]}" <<'SQL'
+DO $roles$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    EXECUTE 'CREATE ROLE anon NOLOGIN';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    EXECUTE 'CREATE ROLE authenticated NOLOGIN';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+    EXECUTE 'CREATE ROLE service_role NOLOGIN';
+  END IF;
+END
+$roles$;
+
+CREATE TYPE public.sjelle_driver_mode AS ENUM ('ride', 'delivery');
+CREATE TYPE public.sjelle_food_order_status AS ENUM (
+  'submitted', 'rejected', 'cancelled', 'delivered', 'delivery_failed',
+  'accepted', 'preparing', 'ready_for_pickup', 'courier_assigned'
+);
+
+CREATE TABLE public.sjelle_cities (
+  id uuid PRIMARY KEY,
+  active boolean NOT NULL,
+  rides_enabled boolean NOT NULL,
+  food_enabled boolean NOT NULL
+);
+
+CREATE TABLE public.sjelle_driver_profiles (
+  user_id uuid PRIMARY KEY,
+  review_status text NOT NULL,
+  online boolean NOT NULL,
+  city_id uuid NOT NULL,
+  selected_mode public.sjelle_driver_mode NOT NULL
+);
+
+CREATE TABLE public.sjelle_driver_locations (
+  driver_id uuid PRIMARY KEY,
+  recorded_at timestamptz NOT NULL,
+  latitude double precision NOT NULL,
+  longitude double precision NOT NULL,
+  accuracy_m double precision NOT NULL
+);
+
+CREATE TABLE public.sjelle_vehicles (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  driver_id uuid NOT NULL,
+  review_status text NOT NULL,
+  document_expires_at date,
+  vehicle_type text NOT NULL
+);
+
+CREATE TABLE public.sjelle_driver_documents (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  driver_id uuid NOT NULL,
+  document_type text NOT NULL,
+  review_status text NOT NULL,
+  expires_at date,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE public.sjelle_rides (
+  id uuid PRIMARY KEY,
+  city_id uuid NOT NULL,
+  pickup_lat double precision NOT NULL,
+  pickup_lon double precision NOT NULL,
+  vehicle_type text NOT NULL,
+  status text NOT NULL,
+  driver_id uuid,
+  accepted_at timestamptz
+);
+
+CREATE TABLE public.sjelle_food_orders (
+  id uuid PRIMARY KEY,
+  city_id uuid NOT NULL,
+  status public.sjelle_food_order_status NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE public.sjelle_delivery_jobs (
+  id uuid PRIMARY KEY,
+  order_id uuid NOT NULL,
+  pickup_lat double precision NOT NULL,
+  pickup_lon double precision NOT NULL,
+  status text NOT NULL,
+  driver_id uuid,
+  assigned_at timestamptz
+);
+
+CREATE TABLE public.sjelle_driver_offers (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  driver_id uuid NOT NULL,
+  job_kind text NOT NULL,
+  ride_id uuid,
+  delivery_job_id uuid,
+  status text NOT NULL,
+  expires_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE public.sjelle_ride_events (
+  ride_id uuid NOT NULL,
+  actor_id uuid NOT NULL,
+  event_type text NOT NULL,
+  event_data jsonb NOT NULL
+);
+
+CREATE TABLE public.sjelle_audit_logs (
+  actor_id uuid NOT NULL,
+  action text NOT NULL,
+  target_type text NOT NULL,
+  target_id text NOT NULL,
+  metadata jsonb NOT NULL
+);
+SQL
+
+# Apply the exact production migration, including its partial unique indexes
+# and both SECURITY DEFINER dispatch functions.
+"\${PSQL[@]}" -f "$MIGRATION"
+
+# Widen the race window without modifying production code. The row locks and
+# unique indexes under test are the ones created by the production migration.
+"\${PSQL[@]}" <<'SQL'
+CREATE FUNCTION public.sjelle_test_pause_offer_insert()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $function$
+BEGIN
+  PERFORM pg_sleep(1);
+  RETURN NEW;
+END;
+$function$;
+
+CREATE TRIGGER sjelle_test_pause_offer_insert
+BEFORE INSERT ON public.sjelle_driver_offers
+FOR EACH ROW EXECUTE FUNCTION public.sjelle_test_pause_offer_insert();
+
+CREATE FUNCTION public.sjelle_test_pause_ride_assignment()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $function$
+BEGIN
+  IF OLD.status = 'searching' AND NEW.status = 'driver_assigned' THEN
+    PERFORM pg_sleep(1);
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+
+CREATE TRIGGER sjelle_test_pause_ride_assignment
+BEFORE UPDATE ON public.sjelle_rides
+FOR EACH ROW EXECUTE FUNCTION public.sjelle_test_pause_ride_assignment();
+SQL
+
+CITY="10000000-0000-4000-8000-000000000001"
+DRIVER="20000000-0000-4000-8000-000000000001"
+DRIVER_2="20000000-0000-4000-8000-000000000002"
+RIDE_1="30000000-0000-4000-8000-000000000001"
+RIDE_2="30000000-0000-4000-8000-000000000002"
+RIDE_3="30000000-0000-4000-8000-000000000003"
+RIDE_4="30000000-0000-4000-8000-000000000004"
+RIDE_OLD="30000000-0000-4000-8000-000000000099"
+ORDER_1="40000000-0000-4000-8000-000000000001"
+ORDER_2="40000000-0000-4000-8000-000000000002"
+DELIVERY_1="50000000-0000-4000-8000-000000000001"
+DELIVERY_2="50000000-0000-4000-8000-000000000002"
+
+"\${PSQL[@]}" <<SQL
+INSERT INTO public.sjelle_cities (id, active, rides_enabled, food_enabled)
+VALUES ('$CITY', true, true, true);
+
+INSERT INTO public.sjelle_driver_profiles
+  (user_id, review_status, online, city_id, selected_mode)
+VALUES ('$DRIVER', 'approved', true, '$CITY', 'ride');
+
+INSERT INTO public.sjelle_driver_locations
+  (driver_id, recorded_at, latitude, longitude, accuracy_m)
+VALUES ('$DRIVER', now(), 42.37, 21.15, 10);
+
+INSERT INTO public.sjelle_vehicles
+  (driver_id, review_status, document_expires_at, vehicle_type)
+VALUES ('$DRIVER', 'approved', current_date + 30, 'sedan');
+
+INSERT INTO public.sjelle_driver_documents
+  (driver_id, document_type, review_status, expires_at)
+SELECT '$DRIVER'::uuid, docs.document_type, 'approved', current_date + 30
+FROM unnest(ARRAY[
+  'identity', 'driving_licence', 'vehicle_registration', 'insurance'
+]::text[]) AS docs(document_type);
+
+INSERT INTO public.sjelle_rides
+  (id, city_id, pickup_lat, pickup_lon, vehicle_type, status)
+VALUES
+  ('$RIDE_1', '$CITY', 42.375, 21.155, 'sedan', 'searching'),
+  ('$RIDE_2', '$CITY', 42.376, 21.156, 'sedan', 'searching'),
+  ('$RIDE_3', '$CITY', 42.377, 21.157, 'sedan', 'searching'),
+  ('$RIDE_4', '$CITY', 42.378, 21.158, 'sedan', 'searching');
+
+INSERT INTO public.sjelle_food_orders (id, city_id, status)
+VALUES
+  ('$ORDER_1', '$CITY', 'accepted'),
+  ('$ORDER_2', '$CITY', 'accepted');
+
+INSERT INTO public.sjelle_delivery_jobs
+  (id, order_id, pickup_lat, pickup_lon, status)
+VALUES
+  ('$DELIVERY_1', '$ORDER_1', 42.375, 21.155, 'searching'),
+  ('$DELIVERY_2', '$ORDER_2', 42.376, 21.156, 'searching');
+SQL
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+scalar() {
+  "\${PSQL[@]}" -Atq -c "$1" | tr -d '[:space:]'
+}
+
+assert_eq() {
+  local actual="$1"
+  local expected="$2"
+  local label="$3"
+  [[ "$actual" == "$expected" ]] || fail "$label: expected $expected, got $actual"
+}
+
+count_matches() {
+  local pattern="$1"
+  shift
+  local matches
+  matches="$(grep -h -o -- "$pattern" "$@" 2>/dev/null || true)"
+  if [[ -z "$matches" ]]; then
+    printf '0\n'
+  else
+    printf '%s\n' "$matches" | wc -l | tr -d '[:space:]'
+  fi
+}
+
+run_pair() {
+  local command_1="$1"
+  local command_2="$2"
+  local output_1="$3"
+  local output_2="$4"
+  local pid_1 pid_2 rc_1=0 rc_2=0
+
+  "\${PSQL[@]}" -Atq -c "$command_1" >"$output_1" 2>&1 &
+  pid_1=$!
+  sleep 0.05
+  "\${PSQL[@]}" -Atq -c "$command_2" >"$output_2" 2>&1 &
+  pid_2=$!
+
+  set +e
+  wait "$pid_1"; rc_1=$?
+  wait "$pid_2"; rc_2=$?
+  set -e
+
+  printf '%s %s\n' "$rc_1" "$rc_2"
+}
+
+assert_both_succeeded() {
+  local rc_1="$1" rc_2="$2" output_1="$3" output_2="$4" label="$5"
+  if [[ "$rc_1" != "0" || "$rc_2" != "0" ]]; then
+    cat "$output_1" "$output_2" >&2
+    fail "$label: expected both SQL calls to complete, got exit codes $rc_1/$rc_2"
+  fi
+}
+
+assert_one_unique_conflict() {
+  local rc_1="$1" rc_2="$2" output_1="$3" output_2="$4" index_name="$5"
+  local failed_output
+  if [[ "$rc_1" == "0" && "$rc_2" != "0" ]]; then
+    failed_output="$output_2"
+  elif [[ "$rc_1" != "0" && "$rc_2" == "0" ]]; then
+    failed_output="$output_1"
+  else
+    cat "$output_1" "$output_2" >&2
+    fail "expected exactly one unique-index conflict for $index_name; exit codes were $rc_1/$rc_2"
+  fi
+
+  if ! grep -q "$index_name" "$failed_output"; then
+    cat "$failed_output" >&2
+    fail "concurrent insert failed for a reason other than $index_name"
+  fi
+}
+
+# 1. Two simultaneous dispatches for one ride must serialize on the job lock.
+read -r rc_1 rc_2 <<<"$(run_pair \
+  "select public.sjelle_offer_next_driver('ride', '$RIDE_1'::uuid);" \
+  "select public.sjelle_offer_next_driver('ride', '$RIDE_1'::uuid);" \
+  "$TMP_DIR/same-job-1.out" "$TMP_DIR/same-job-2.out")"
+assert_both_succeeded "$rc_1" "$rc_2" "$TMP_DIR/same-job-1.out" "$TMP_DIR/same-job-2.out" "same-job dispatch"
+assert_eq "$(count_matches '"offered": true' "$TMP_DIR/same-job-1.out" "$TMP_DIR/same-job-2.out")" "1" "same-job dispatch must create exactly one offer"
+assert_eq "$(count_matches '"reason": "OFFER_ALREADY_PENDING"' "$TMP_DIR/same-job-1.out" "$TMP_DIR/same-job-2.out")" "1" "same-job retry must observe the existing offer"
+assert_eq "$(scalar "select count(*) from public.sjelle_driver_offers where ride_id = '$RIDE_1' and status = 'offered'")" "1" "same ride pending-offer count"
+
+# 2. Two different rides competing for one eligible driver must not both
+#    acquire the driver row. SKIP LOCKED lets one win without a stale snapshot
+#    causing a unique-index exception in the other transaction.
+"\${PSQL[@]}" -c "update public.sjelle_driver_offers set status = 'withdrawn' where status = 'offered'"
+read -r rc_1 rc_2 <<<"$(run_pair \
+  "select public.sjelle_offer_next_driver('ride', '$RIDE_1'::uuid);" \
+  "select public.sjelle_offer_next_driver('ride', '$RIDE_2'::uuid);" \
+  "$TMP_DIR/competing-jobs-1.out" "$TMP_DIR/competing-jobs-2.out")"
+assert_both_succeeded "$rc_1" "$rc_2" "$TMP_DIR/competing-jobs-1.out" "$TMP_DIR/competing-jobs-2.out" "competing-job dispatch"
+assert_eq "$(count_matches '"offered": true' "$TMP_DIR/competing-jobs-1.out" "$TMP_DIR/competing-jobs-2.out")" "1" "one driver must receive at most one offer"
+assert_eq "$(count_matches '"reason": "NO_ELIGIBLE_DRIVER"' "$TMP_DIR/competing-jobs-1.out" "$TMP_DIR/competing-jobs-2.out")" "1" "losing dispatch must safely report no eligible driver"
+assert_eq "$(scalar "select count(*) from public.sjelle_driver_offers where driver_id = '$DRIVER' and status = 'offered'")" "1" "driver pending-offer count"
+
+# 3. An expired row still participates in the partial index until its status is
+#    transitioned. Dispatch must expire that driver's stale row before insert.
+"\${PSQL[@]}" -c "update public.sjelle_driver_offers set status = 'withdrawn' where status = 'offered'"
+"\${PSQL[@]}" <<SQL
+INSERT INTO public.sjelle_driver_offers
+  (driver_id, job_kind, ride_id, status, expires_at)
+VALUES ('$DRIVER', 'ride', '$RIDE_OLD', 'offered', now() - interval '1 minute');
+SQL
+"\${PSQL[@]}" -Atq -c "select public.sjelle_offer_next_driver('ride', '$RIDE_3'::uuid);" >"$TMP_DIR/stale-cleanup.out"
+assert_eq "$(scalar "select status from public.sjelle_driver_offers where ride_id = '$RIDE_OLD'")" "expired" "stale offer must be transitioned before reassignment"
+assert_eq "$(scalar "select count(*) from public.sjelle_driver_offers where ride_id = '$RIDE_3' and status = 'offered'")" "1" "new offer after stale cleanup"
+
+# 4. Two simultaneous accepts of the same offer must produce one assignment,
+#    one accepted response, and one audit/event pair.
+OFFER_ID="$(scalar "select id from public.sjelle_driver_offers where ride_id = '$RIDE_3' and status = 'offered'")"
+[[ -n "$OFFER_ID" ]] || fail "expected the stale-cleanup dispatch to create an offer"
+read -r rc_1 rc_2 <<<"$(run_pair \
+  "select public.sjelle_respond_driver_offer('$DRIVER'::uuid, '$OFFER_ID'::uuid, 'accept');" \
+  "select public.sjelle_respond_driver_offer('$DRIVER'::uuid, '$OFFER_ID'::uuid, 'accept');" \
+  "$TMP_DIR/accept-1.out" "$TMP_DIR/accept-2.out")"
+assert_both_succeeded "$rc_1" "$rc_2" "$TMP_DIR/accept-1.out" "$TMP_DIR/accept-2.out" "concurrent offer acceptance"
+assert_eq "$(count_matches '"status": "accepted"' "$TMP_DIR/accept-1.out" "$TMP_DIR/accept-2.out")" "1" "exactly one acceptance response"
+assert_eq "$(count_matches '"status": "job_not_available"' "$TMP_DIR/accept-1.out" "$TMP_DIR/accept-2.out")" "1" "losing acceptance must see the assigned job"
+assert_eq "$(scalar "select status from public.sjelle_rides where id = '$RIDE_3'")" "driver_assigned" "persisted ride assignment state"
+assert_eq "$(scalar "select status from public.sjelle_driver_offers where id = '$OFFER_ID'")" "accepted" "persisted offer state"
+assert_eq "$(scalar "select count(*) from public.sjelle_ride_events where ride_id = '$RIDE_3' and event_type = 'driver.assigned'")" "1" "assignment event count"
+assert_eq "$(scalar "select count(*) from public.sjelle_audit_logs where target_id = '$RIDE_3' and action = 'ride.offer.accepted'")" "1" "assignment audit count"
+
+# 5. Candidate selection must exclude a driver who already has an active job
+#    in the other service mode, in both directions.
+"\${PSQL[@]}" -c "update public.sjelle_driver_profiles set selected_mode = 'delivery' where user_id = '$DRIVER'"
+"\${PSQL[@]}" -Atq -c "select public.sjelle_offer_next_driver('delivery', '$DELIVERY_1'::uuid);" >"$TMP_DIR/active-ride-blocks-delivery.out"
+assert_eq "$(count_matches '"reason": "NO_ELIGIBLE_DRIVER"' "$TMP_DIR/active-ride-blocks-delivery.out")" "1" "active ride must block delivery dispatch"
+
+"\${PSQL[@]}" -c "update public.sjelle_rides set status = 'completed' where id = '$RIDE_3'"
+"\${PSQL[@]}" -c "update public.sjelle_driver_profiles set selected_mode = 'ride' where user_id = '$DRIVER'"
+"\${PSQL[@]}" -c "update public.sjelle_delivery_jobs set status = 'assigned', driver_id = '$DRIVER' where id = '$DELIVERY_2'"
+"\${PSQL[@]}" -Atq -c "select public.sjelle_offer_next_driver('ride', '$RIDE_4'::uuid);" >"$TMP_DIR/active-delivery-blocks-ride.out"
+assert_eq "$(count_matches '"reason": "NO_ELIGIBLE_DRIVER"' "$TMP_DIR/active-delivery-blocks-ride.out")" "1" "active delivery must block ride dispatch"
+
+# 6. Exercise the actual production partial unique indexes with concurrent
+#    direct writes, proving they remain a backstop if a trusted writer bypasses
+#    candidate selection.
+"\${PSQL[@]}" -c "update public.sjelle_driver_offers set status = 'withdrawn' where status = 'offered'"
+read -r rc_1 rc_2 <<<"$(run_pair \
+  "begin; insert into public.sjelle_driver_offers (driver_id, job_kind, ride_id, status, expires_at) values ('$DRIVER', 'ride', '$RIDE_1', 'offered', now() + interval '1 minute'); commit;" \
+  "begin; insert into public.sjelle_driver_offers (driver_id, job_kind, delivery_job_id, status, expires_at) values ('$DRIVER', 'delivery', '$DELIVERY_1', 'offered', now() + interval '1 minute'); commit;" \
+  "$TMP_DIR/driver-index-1.out" "$TMP_DIR/driver-index-2.out")"
+assert_one_unique_conflict "$rc_1" "$rc_2" "$TMP_DIR/driver-index-1.out" "$TMP_DIR/driver-index-2.out" "sjelle_driver_offers_one_pending_per_driver_idx"
+assert_eq "$(scalar "select count(*) from public.sjelle_driver_offers where driver_id = '$DRIVER' and status = 'offered'")" "1" "driver unique-index row count"
+
+"\${PSQL[@]}" -c "update public.sjelle_driver_offers set status = 'withdrawn' where status = 'offered'"
+read -r rc_1 rc_2 <<<"$(run_pair \
+  "begin; insert into public.sjelle_driver_offers (driver_id, job_kind, ride_id, status, expires_at) values ('$DRIVER', 'ride', '$RIDE_1', 'offered', now() + interval '1 minute'); commit;" \
+  "begin; insert into public.sjelle_driver_offers (driver_id, job_kind, ride_id, status, expires_at) values ('$DRIVER_2', 'ride', '$RIDE_1', 'offered', now() + interval '1 minute'); commit;" \
+  "$TMP_DIR/ride-index-1.out" "$TMP_DIR/ride-index-2.out")"
+assert_one_unique_conflict "$rc_1" "$rc_2" "$TMP_DIR/ride-index-1.out" "$TMP_DIR/ride-index-2.out" "sjelle_driver_offers_one_pending_per_ride_idx"
+
+"\${PSQL[@]}" -c "update public.sjelle_driver_offers set status = 'withdrawn' where status = 'offered'"
+read -r rc_1 rc_2 <<<"$(run_pair \
+  "begin; insert into public.sjelle_driver_offers (driver_id, job_kind, delivery_job_id, status, expires_at) values ('$DRIVER', 'delivery', '$DELIVERY_1', 'offered', now() + interval '1 minute'); commit;" \
+  "begin; insert into public.sjelle_driver_offers (driver_id, job_kind, delivery_job_id, status, expires_at) values ('$DRIVER_2', 'delivery', '$DELIVERY_1', 'offered', now() + interval '1 minute'); commit;" \
+  "$TMP_DIR/delivery-index-1.out" "$TMP_DIR/delivery-index-2.out")"
+assert_one_unique_conflict "$rc_1" "$rc_2" "$TMP_DIR/delivery-index-1.out" "$TMP_DIR/delivery-index-2.out" "sjelle_driver_offers_one_pending_per_delivery_idx"
+
+printf 'PASS: production Sjelle dispatch SQL survived concurrent same-job dispatch, competing jobs, stale-offer cleanup, duplicate acceptance, cross-service active-job exclusion, and all three partial-unique-index races.\n'
