@@ -179,10 +179,12 @@ SQL
 CITY="10000000-0000-4000-8000-000000000001"
 DRIVER="20000000-0000-4000-8000-000000000001"
 DRIVER_2="20000000-0000-4000-8000-000000000002"
+DRIVER_3="20000000-0000-4000-8000-000000000003"
 RIDE_1="30000000-0000-4000-8000-000000000001"
 RIDE_2="30000000-0000-4000-8000-000000000002"
 RIDE_3="30000000-0000-4000-8000-000000000003"
 RIDE_4="30000000-0000-4000-8000-000000000004"
+RIDE_5="30000000-0000-4000-8000-000000000005"
 RIDE_OLD="30000000-0000-4000-8000-000000000099"
 ORDER_1="40000000-0000-4000-8000-000000000001"
 ORDER_2="40000000-0000-4000-8000-000000000002"
@@ -195,20 +197,30 @@ VALUES ('$CITY', true, true, true);
 
 INSERT INTO public.sjelle_driver_profiles
   (user_id, review_status, online, city_id, selected_mode)
-VALUES ('$DRIVER', 'approved', true, '$CITY', 'ride');
+VALUES
+  ('$DRIVER', 'approved', true, '$CITY', 'ride'),
+  ('$DRIVER_2', 'approved', true, '$CITY', 'delivery'),
+  ('$DRIVER_3', 'approved', true, '$CITY', 'ride');
 
 INSERT INTO public.sjelle_driver_locations
   (driver_id, recorded_at, latitude, longitude, accuracy_m)
-VALUES ('$DRIVER', now(), 42.37, 21.15, 10);
+VALUES
+  ('$DRIVER', now(), 42.37, 21.15, 10),
+  ('$DRIVER_2', now(), 42.371, 21.151, 12),
+  ('$DRIVER_3', now(), 42.372, 21.152, 14);
 
 INSERT INTO public.sjelle_vehicles
   (driver_id, review_status, document_expires_at, vehicle_type)
-VALUES ('$DRIVER', 'approved', current_date + 30, 'sedan');
+VALUES
+  ('$DRIVER', 'approved', current_date + 30, 'sedan'),
+  ('$DRIVER_2', 'approved', current_date + 30, 'sedan'),
+  ('$DRIVER_3', 'approved', current_date + 30, 'sedan');
 
 INSERT INTO public.sjelle_driver_documents
   (driver_id, document_type, review_status, expires_at)
-SELECT '$DRIVER'::uuid, docs.document_type, 'approved', current_date + 30
-FROM unnest(ARRAY[
+SELECT drivers.driver_id, docs.document_type, 'approved', current_date + 30
+FROM unnest(ARRAY['$DRIVER', '$DRIVER_2', '$DRIVER_3']::uuid[]) AS drivers(driver_id)
+CROSS JOIN unnest(ARRAY[
   'identity', 'driving_licence', 'vehicle_registration', 'insurance'
 ]::text[]) AS docs(document_type);
 
@@ -218,7 +230,8 @@ VALUES
   ('$RIDE_1', '$CITY', 42.375, 21.155, 'sedan', 'searching'),
   ('$RIDE_2', '$CITY', 42.376, 21.156, 'sedan', 'searching'),
   ('$RIDE_3', '$CITY', 42.377, 21.157, 'sedan', 'searching'),
-  ('$RIDE_4', '$CITY', 42.378, 21.158, 'sedan', 'searching');
+  ('$RIDE_4', '$CITY', 42.378, 21.158, 'sedan', 'searching'),
+  ('$RIDE_5', '$CITY', 42.379, 21.159, 'sedan', 'driver_assigned');
 
 INSERT INTO public.sjelle_food_orders (id, city_id, status)
 VALUES
@@ -226,10 +239,14 @@ VALUES
   ('$ORDER_2', '$CITY', 'accepted');
 
 INSERT INTO public.sjelle_delivery_jobs
-  (id, order_id, pickup_lat, pickup_lon, status)
+  (id, order_id, pickup_lat, pickup_lon, status, driver_id)
 VALUES
-  ('$DELIVERY_1', '$ORDER_1', 42.375, 21.155, 'searching'),
-  ('$DELIVERY_2', '$ORDER_2', 42.376, 21.156, 'searching');
+  ('$DELIVERY_1', '$ORDER_1', 42.375, 21.155, 'searching', NULL),
+  ('$DELIVERY_2', '$ORDER_2', 42.376, 21.156, 'assigned', '$DRIVER_3');
+
+UPDATE public.sjelle_rides
+   SET driver_id = '$DRIVER_2'
+ WHERE id = '$RIDE_5';
 SQL
 
 TMP_DIR="$(mktemp -d)"
@@ -356,15 +373,12 @@ assert_eq "$(scalar "select status from public.sjelle_driver_offers where id = '
 assert_eq "$(scalar "select count(*) from public.sjelle_ride_events where ride_id = '$RIDE_3' and event_type = 'driver.assigned'")" "1" "assignment event count"
 assert_eq "$(scalar "select count(*) from public.sjelle_audit_logs where target_id = '$RIDE_3' and action = 'ride.offer.accepted'")" "1" "assignment audit count"
 
-# 5. Candidate selection must exclude a driver who already has an active job
-#    in the other service mode, in both directions.
-"${PSQL[@]}" -c "update public.sjelle_driver_profiles set selected_mode = 'delivery' where user_id = '$DRIVER'"
+# 5. Candidate selection must exclude drivers who already have active jobs in
+#    the other service mode. Separate immutable fixtures avoid invoking the
+#    production availability-change trigger during this dispatch-only test.
 "${PSQL[@]}" -Atq -c "select public.sjelle_offer_next_driver('delivery', '$DELIVERY_1'::uuid);" >"$TMP_DIR/active-ride-blocks-delivery.out"
 assert_eq "$(count_matches '"reason": "NO_ELIGIBLE_DRIVER"' "$TMP_DIR/active-ride-blocks-delivery.out")" "1" "active ride must block delivery dispatch"
 
-"${PSQL[@]}" -c "update public.sjelle_rides set status = 'completed' where id = '$RIDE_3'"
-"${PSQL[@]}" -c "update public.sjelle_driver_profiles set selected_mode = 'ride' where user_id = '$DRIVER'"
-"${PSQL[@]}" -c "update public.sjelle_delivery_jobs set status = 'assigned', driver_id = '$DRIVER' where id = '$DELIVERY_2'"
 "${PSQL[@]}" -Atq -c "select public.sjelle_offer_next_driver('ride', '$RIDE_4'::uuid);" >"$TMP_DIR/active-delivery-blocks-ride.out"
 assert_eq "$(count_matches '"reason": "NO_ELIGIBLE_DRIVER"' "$TMP_DIR/active-delivery-blocks-ride.out")" "1" "active delivery must block ride dispatch"
 
