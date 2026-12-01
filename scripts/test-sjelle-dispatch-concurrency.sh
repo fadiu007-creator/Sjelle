@@ -221,8 +221,8 @@ VALUES
   ('$DRIVER', now(), 42.37, 21.15, 10),
   ('$DRIVER_2', now(), 42.371, 21.151, 12),
   ('$DRIVER_3', now(), 42.372, 21.152, 14),
-  ('$DRIVER_4', now(), 42.373, 21.153, 16),
-  ('$DRIVER_5', now(), 42.374, 21.154, 18);
+  ('$DRIVER_4', now() - interval '10 minutes', 42.373, 21.153, 16),
+  ('$DRIVER_5', now() - interval '10 minutes', 42.374, 21.154, 18);
 
 INSERT INTO public.sjelle_vehicles
   (driver_id, review_status, document_expires_at, vehicle_type)
@@ -476,6 +476,10 @@ read -r rc_1 rc_2 <<<"$(run_pair \
   "$TMP_DIR/delivery-index-1.out" "$TMP_DIR/delivery-index-2.out")"
 assert_one_unique_conflict "$rc_1" "$rc_2" "$TMP_DIR/delivery-index-1.out" "$TMP_DIR/delivery-index-2.out" "sjelle_driver_offers_one_pending_per_delivery_idx"
 
+# Refresh only the two assignment-test drivers after dispatch-only checks. Their
+# stale fixture GPS intentionally kept them out of candidate selection above.
+"${PSQL[@]}" -c "update public.sjelle_driver_locations set recorded_at = now() where driver_id in ('$DRIVER_4', '$DRIVER_5')"
+
 # 7. The final production assignment trigger must serialize two distinct rides
 #    competing for the same verified driver, not merely serialize offer creation.
 read -r rc_1 rc_2 <<<"$(run_pair \
@@ -493,4 +497,4 @@ read -r rc_1 rc_2 <<<"$(run_pair \
 assert_one_driver_assignment_conflict "$rc_1" "$rc_2" "$TMP_DIR/assignment-delivery-1.out" "$TMP_DIR/assignment-delivery-2.out" "concurrent delivery assignment"
 assert_eq "$(scalar "select count(*) from public.sjelle_delivery_jobs where driver_id = '$DRIVER_5' and status in ('assigned', 'arriving', 'arrived', 'in_progress')")" "1" "one active delivery per driver after assignment race"
 
-printf 'PASS: production Sjelle dispatch and assignment SQL survived concurrent same-job dispatch, competing jobs, stale-offer cleanup, duplicate acceptance, cross-service active-job exclusion, unique-index races, and concurrent final ride/delivery assignment guards.\\n'
+printf 'PASS: production Sjelle dispatch and assignment SQL survived concurrent same-job dispatch, competing jobs, stale-offer cleanup, duplicate acceptance, cross-service active-job exclusion, unique-index races, and concurrent final ride/delivery assignment guards.\n'
