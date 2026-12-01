@@ -13,9 +13,13 @@ fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MIGRATION="$ROOT/supabase/migrations/20261129093707_sjelle_single_flight_driver_offers.sql"
+AVAILABILITY_MIGRATION="$ROOT/supabase/migrations/20261120091134_sjelle_driver_availability_readiness_consistency.sql"
 ASSIGNMENT_GUARD_MIGRATION="$ROOT/supabase/migrations/20261120091145_sjelle_assignment_gps_readiness_consistency.sql"
-[[ -f "$MIGRATION" ]] || fail "missing production migration: $MIGRATION"
+READINESS_RECONCILIATION_MIGRATION="$ROOT/supabase/migrations/20261128085307_sjelle_reconcile_dispatch_after_evidence_change.sql"
+[[ -f "$MIGRATION" ]] || fail "missing production dispatch migration: $MIGRATION"
+[[ -f "$AVAILABILITY_MIGRATION" ]] || fail "missing production availability migration: $AVAILABILITY_MIGRATION"
 [[ -f "$ASSIGNMENT_GUARD_MIGRATION" ]] || fail "missing production assignment guard migration: $ASSIGNMENT_GUARD_MIGRATION"
+[[ -f "$READINESS_RECONCILIATION_MIGRATION" ]] || fail "missing production readiness reconciliation migration: $READINESS_RECONCILIATION_MIGRATION"
 command -v psql >/dev/null 2>&1 || fail "psql is required"
 
 PSQL=(psql -X -v ON_ERROR_STOP=1)
@@ -57,7 +61,8 @@ CREATE TABLE public.sjelle_driver_profiles (
   review_status text NOT NULL,
   online boolean NOT NULL,
   city_id uuid NOT NULL,
-  selected_mode public.sjelle_driver_mode NOT NULL
+  selected_mode public.sjelle_driver_mode NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE public.sjelle_driver_locations (
@@ -140,9 +145,9 @@ CREATE TABLE public.sjelle_audit_logs (
 );
 SQL
 
-# Apply the exact production migration, including its partial unique indexes
-# and both SECURITY DEFINER dispatch functions.
-"${PSQL[@]}" -f "$MIGRATION"
+# Install the production availability RPC and final-assignment guard function.
+# Readiness reconciliation and dispatch are installed after fixture construction.
+"${PSQL[@]}" -f "$AVAILABILITY_MIGRATION"
 "${PSQL[@]}" -f "$ASSIGNMENT_GUARD_MIGRATION"
 
 # Widen the race window without modifying production code. The row locks and
@@ -185,6 +190,10 @@ DRIVER_2="20000000-0000-4000-8000-000000000002"
 DRIVER_3="20000000-0000-4000-8000-000000000003"
 DRIVER_4="20000000-0000-4000-8000-000000000004"
 DRIVER_5="20000000-0000-4000-8000-000000000005"
+DRIVER_6="20000000-0000-4000-8000-000000000006"
+DRIVER_7="20000000-0000-4000-8000-000000000007"
+DRIVER_8="20000000-0000-4000-8000-000000000008"
+DRIVER_9="20000000-0000-4000-8000-000000000009"
 RIDE_1="30000000-0000-4000-8000-000000000001"
 RIDE_2="30000000-0000-4000-8000-000000000002"
 RIDE_3="30000000-0000-4000-8000-000000000003"
@@ -192,15 +201,21 @@ RIDE_4="30000000-0000-4000-8000-000000000004"
 RIDE_5="30000000-0000-4000-8000-000000000005"
 RIDE_6="30000000-0000-4000-8000-000000000006"
 RIDE_7="30000000-0000-4000-8000-000000000007"
+RIDE_8="30000000-0000-4000-8000-000000000008"
+RIDE_9="30000000-0000-4000-8000-000000000009"
 RIDE_OLD="30000000-0000-4000-8000-000000000099"
 ORDER_1="40000000-0000-4000-8000-000000000001"
 ORDER_2="40000000-0000-4000-8000-000000000002"
 ORDER_3="40000000-0000-4000-8000-000000000003"
 ORDER_4="40000000-0000-4000-8000-000000000004"
+ORDER_5="40000000-0000-4000-8000-000000000005"
+ORDER_6="40000000-0000-4000-8000-000000000006"
 DELIVERY_1="50000000-0000-4000-8000-000000000001"
 DELIVERY_2="50000000-0000-4000-8000-000000000002"
 DELIVERY_3="50000000-0000-4000-8000-000000000003"
 DELIVERY_4="50000000-0000-4000-8000-000000000004"
+DELIVERY_5="50000000-0000-4000-8000-000000000005"
+DELIVERY_6="50000000-0000-4000-8000-000000000006"
 
 "${PSQL[@]}" <<SQL
 INSERT INTO public.sjelle_cities (id, active, rides_enabled, food_enabled)
@@ -213,7 +228,11 @@ VALUES
   ('$DRIVER_2', 'approved', true, '$CITY', 'delivery'),
   ('$DRIVER_3', 'approved', true, '$CITY', 'ride'),
   ('$DRIVER_4', 'approved', true, '$CITY', 'ride'),
-  ('$DRIVER_5', 'approved', true, '$CITY', 'delivery');
+  ('$DRIVER_5', 'approved', true, '$CITY', 'delivery'),
+  ('$DRIVER_6', 'approved', false, '$CITY', 'ride'),
+  ('$DRIVER_7', 'approved', false, '$CITY', 'ride'),
+  ('$DRIVER_8', 'approved', false, '$CITY', 'delivery'),
+  ('$DRIVER_9', 'approved', false, '$CITY', 'delivery');
 
 INSERT INTO public.sjelle_driver_locations
   (driver_id, recorded_at, latitude, longitude, accuracy_m)
@@ -222,7 +241,11 @@ VALUES
   ('$DRIVER_2', now(), 42.371, 21.151, 12),
   ('$DRIVER_3', now(), 42.372, 21.152, 14),
   ('$DRIVER_4', now() - interval '10 minutes', 42.373, 21.153, 16),
-  ('$DRIVER_5', now() - interval '10 minutes', 42.374, 21.154, 18);
+  ('$DRIVER_5', now() - interval '10 minutes', 42.374, 21.154, 18),
+  ('$DRIVER_6', now() - interval '10 minutes', 42.375, 21.155, 20),
+  ('$DRIVER_7', now() - interval '10 minutes', 42.376, 21.156, 22),
+  ('$DRIVER_8', now() - interval '10 minutes', 42.377, 21.157, 24),
+  ('$DRIVER_9', now() - interval '10 minutes', 42.378, 21.158, 26);
 
 INSERT INTO public.sjelle_vehicles
   (driver_id, review_status, document_expires_at, vehicle_type)
@@ -231,12 +254,16 @@ VALUES
   ('$DRIVER_2', 'approved', current_date + 30, 'sedan'),
   ('$DRIVER_3', 'approved', current_date + 30, 'sedan'),
   ('$DRIVER_4', 'approved', current_date + 30, 'sedan'),
-  ('$DRIVER_5', 'approved', current_date + 30, 'sedan');
+  ('$DRIVER_5', 'approved', current_date + 30, 'sedan'),
+  ('$DRIVER_6', 'approved', current_date + 30, 'sedan'),
+  ('$DRIVER_7', 'approved', current_date + 30, 'sedan'),
+  ('$DRIVER_8', 'approved', current_date + 30, 'sedan'),
+  ('$DRIVER_9', 'approved', current_date + 30, 'sedan');
 
 INSERT INTO public.sjelle_driver_documents
   (driver_id, document_type, review_status, expires_at)
 SELECT drivers.driver_id, docs.document_type, 'approved', current_date + 30
-FROM unnest(ARRAY['$DRIVER', '$DRIVER_2', '$DRIVER_3', '$DRIVER_4', '$DRIVER_5']::uuid[]) AS drivers(driver_id)
+FROM unnest(ARRAY['$DRIVER', '$DRIVER_2', '$DRIVER_3', '$DRIVER_4', '$DRIVER_5', '$DRIVER_6', '$DRIVER_7', '$DRIVER_8', '$DRIVER_9']::uuid[]) AS drivers(driver_id)
 CROSS JOIN unnest(ARRAY[
   'identity', 'driving_licence', 'vehicle_registration', 'insurance'
 ]::text[]) AS docs(document_type);
@@ -250,14 +277,18 @@ VALUES
   ('$RIDE_4', '$CITY', 42.378, 21.158, 'sedan', 'searching'),
   ('$RIDE_5', '$CITY', 42.379, 21.159, 'sedan', 'driver_assigned'),
   ('$RIDE_6', '$CITY', 42.380, 21.160, 'sedan', 'searching'),
-  ('$RIDE_7', '$CITY', 42.381, 21.161, 'sedan', 'searching');
+  ('$RIDE_7', '$CITY', 42.381, 21.161, 'sedan', 'searching'),
+  ('$RIDE_8', '$CITY', 42.382, 21.162, 'sedan', 'searching'),
+  ('$RIDE_9', '$CITY', 42.383, 21.163, 'sedan', 'searching');
 
 INSERT INTO public.sjelle_food_orders (id, city_id, status)
 VALUES
   ('$ORDER_1', '$CITY', 'accepted'),
   ('$ORDER_2', '$CITY', 'accepted'),
   ('$ORDER_3', '$CITY', 'accepted'),
-  ('$ORDER_4', '$CITY', 'accepted');
+  ('$ORDER_4', '$CITY', 'accepted'),
+  ('$ORDER_5', '$CITY', 'accepted'),
+  ('$ORDER_6', '$CITY', 'accepted');
 
 INSERT INTO public.sjelle_delivery_jobs
   (id, order_id, pickup_lat, pickup_lon, status, driver_id)
@@ -265,12 +296,19 @@ VALUES
   ('$DELIVERY_1', '$ORDER_1', 42.375, 21.155, 'searching', NULL),
   ('$DELIVERY_2', '$ORDER_2', 42.376, 21.156, 'assigned', '$DRIVER_3'),
   ('$DELIVERY_3', '$ORDER_3', 42.377, 21.157, 'searching', NULL),
-  ('$DELIVERY_4', '$ORDER_4', 42.378, 21.158, 'searching', NULL);
+  ('$DELIVERY_4', '$ORDER_4', 42.378, 21.158, 'searching', NULL),
+  ('$DELIVERY_5', '$ORDER_5', 42.379, 21.159, 'searching', NULL),
+  ('$DELIVERY_6', '$ORDER_6', 42.380, 21.160, 'searching', NULL);
 
 UPDATE public.sjelle_rides
    SET driver_id = '$DRIVER_2'
  WHERE id = '$RIDE_5';
 SQL
+
+# Install production readiness reconciliation after fixtures are complete so
+# evidence-change triggers participate in the races without disrupting setup.
+"${PSQL[@]}" -f "$READINESS_RECONCILIATION_MIGRATION"
+"${PSQL[@]}" -f "$MIGRATION"
 
 # Install the production assignment guard after deliberately cross-mode
 # historical fixtures are created. The guard itself comes from the migration.
@@ -391,6 +429,24 @@ assert_one_driver_assignment_conflict() {
   fi
 }
 
+assert_one_expected_conflict() {
+  local rc_1="$1" rc_2="$2" output_1="$3" output_2="$4" expected_error="$5" label="$6"
+  local failed_output
+  if [[ "$rc_1" == "0" && "$rc_2" != "0" ]]; then
+    failed_output="$output_2"
+  elif [[ "$rc_1" != "0" && "$rc_2" == "0" ]]; then
+    failed_output="$output_1"
+  else
+    cat "$output_1" "$output_2" >&2
+    fail "$label: expected one committed operation and one rejected operation; exit codes were $rc_1/$rc_2"
+  fi
+
+  if ! grep -q "$expected_error" "$failed_output"; then
+    cat "$failed_output" >&2
+    fail "$label: expected rejection $expected_error"
+  fi
+}
+
 # 1. Two simultaneous dispatches for one ride must serialize on the job lock.
 read -r rc_1 rc_2 <<<"$(run_pair \
   "select public.sjelle_offer_next_driver('ride', '$RIDE_1'::uuid);" \
@@ -497,4 +553,65 @@ read -r rc_1 rc_2 <<<"$(run_pair \
 assert_one_driver_assignment_conflict "$rc_1" "$rc_2" "$TMP_DIR/assignment-delivery-1.out" "$TMP_DIR/assignment-delivery-2.out" "concurrent delivery assignment"
 assert_eq "$(scalar "select count(*) from public.sjelle_delivery_jobs where driver_id = '$DRIVER_5' and status in ('assigned', 'arriving', 'arrived', 'in_progress')")" "1" "one active delivery per driver after assignment race"
 
-printf 'PASS: production Sjelle dispatch and assignment SQL survived concurrent same-job dispatch, competing jobs, stale-offer cleanup, duplicate acceptance, cross-service active-job exclusion, unique-index races, and concurrent final ride/delivery assignment guards.\n'
+
+# 9. An offline transition that obtains the profile lock first must commit;
+#    the later final ride assignment must observe offline state and fail.
+"${PSQL[@]}" <<SQL
+UPDATE public.sjelle_driver_locations
+   SET recorded_at = now()
+ WHERE driver_id IN ('$DRIVER_6', '$DRIVER_7', '$DRIVER_8', '$DRIVER_9');
+SELECT public.sjelle_set_driver_availability('$DRIVER_6'::uuid, true, 'ride');
+SELECT public.sjelle_set_driver_availability('$DRIVER_7'::uuid, true, 'ride');
+SELECT public.sjelle_set_driver_availability('$DRIVER_8'::uuid, true, 'delivery');
+SELECT public.sjelle_set_driver_availability('$DRIVER_9'::uuid, true, 'delivery');
+SQL
+
+# Pause availability writes after the production GPS-privacy trigger has run.
+"${PSQL[@]}" <<'SQL'
+CREATE FUNCTION public.sjelle_test_pause_profile_availability()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $function$
+BEGIN
+  IF OLD.online IS DISTINCT FROM NEW.online
+     OR OLD.selected_mode IS DISTINCT FROM NEW.selected_mode THEN
+    PERFORM pg_sleep(1);
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+
+CREATE TRIGGER sjelle_test_pause_profile_availability
+BEFORE UPDATE OF online, selected_mode ON public.sjelle_driver_profiles
+FOR EACH ROW EXECUTE FUNCTION public.sjelle_test_pause_profile_availability();
+SQL
+
+read -r rc_1 rc_2 <<<"$(run_pair "select public.sjelle_set_driver_availability('$DRIVER_7'::uuid, false, 'ride');" "update public.sjelle_rides set driver_id = '$DRIVER_7', status = 'driver_assigned', accepted_at = now() where id = '$RIDE_8';" "$TMP_DIR/offline-first-state.out" "$TMP_DIR/offline-first-assignment.out")"
+assert_one_expected_conflict "$rc_1" "$rc_2" "$TMP_DIR/offline-first-state.out" "$TMP_DIR/offline-first-assignment.out" "DRIVER_NOT_AVAILABLE" "driver offline transition wins before ride assignment"
+assert_eq "$(scalar "select online::text from public.sjelle_driver_profiles where user_id = '$DRIVER_7'")" "false" "offline-first profile state"
+assert_eq "$(scalar "select count(*) from public.sjelle_driver_locations where driver_id = '$DRIVER_7'")" "0" "offline-first precise location purge"
+assert_eq "$(scalar "select status || ':' || coalesce(driver_id::text, 'null') from public.sjelle_rides where id = '$RIDE_8'")" "searching:null" "offline-first ride remains unassigned"
+
+# 10. If final ride assignment locks the profile first, a later offline action
+#     must be rejected because the committed active ride now owns the driver.
+read -r rc_1 rc_2 <<<"$(run_pair "update public.sjelle_rides set driver_id = '$DRIVER_6', status = 'driver_assigned', accepted_at = now() where id = '$RIDE_9';" "select public.sjelle_set_driver_availability('$DRIVER_6'::uuid, false, 'ride');" "$TMP_DIR/assignment-first-ride.out" "$TMP_DIR/assignment-first-offline.out")"
+assert_one_expected_conflict "$rc_1" "$rc_2" "$TMP_DIR/assignment-first-ride.out" "$TMP_DIR/assignment-first-offline.out" "DRIVER_HAS_ACTIVE_JOB" "ride assignment wins before driver offline transition"
+assert_eq "$(scalar "select status || ':' || driver_id::text from public.sjelle_rides where id = '$RIDE_9'")" "driver_assigned:$DRIVER_6" "assignment-first ride remains assigned"
+assert_eq "$(scalar "select online::text from public.sjelle_driver_profiles where user_id = '$DRIVER_6'")" "true" "assignment-first driver remains online"
+assert_eq "$(scalar "select count(*) from public.sjelle_driver_locations where driver_id = '$DRIVER_6'")" "1" "active ride retains driver location"
+
+# 11. If a mode switch wins first, the later delivery assignment must observe
+#     the new mode and fail rather than assign a courier in Ride mode.
+read -r rc_1 rc_2 <<<"$(run_pair "select public.sjelle_set_driver_availability('$DRIVER_8'::uuid, true, 'ride');" "update public.sjelle_delivery_jobs set driver_id = '$DRIVER_8', status = 'assigned', assigned_at = now() where id = '$DELIVERY_5';" "$TMP_DIR/mode-first-state.out" "$TMP_DIR/mode-first-assignment.out")"
+assert_one_expected_conflict "$rc_1" "$rc_2" "$TMP_DIR/mode-first-state.out" "$TMP_DIR/mode-first-assignment.out" "DRIVER_NOT_AVAILABLE" "driver mode switch wins before delivery assignment"
+assert_eq "$(scalar "select selected_mode::text from public.sjelle_driver_profiles where user_id = '$DRIVER_8'")" "ride" "mode-first profile state"
+assert_eq "$(scalar "select status || ':' || coalesce(driver_id::text, 'null') from public.sjelle_delivery_jobs where id = '$DELIVERY_5'")" "searching:null" "mode-first delivery remains unassigned"
+
+# 12. If delivery assignment locks the profile first, a later mode switch must
+#     be rejected because the committed active delivery now owns the driver.
+read -r rc_1 rc_2 <<<"$(run_pair "update public.sjelle_delivery_jobs set driver_id = '$DRIVER_9', status = 'assigned', assigned_at = now() where id = '$DELIVERY_6';" "select public.sjelle_set_driver_availability('$DRIVER_9'::uuid, true, 'ride');" "$TMP_DIR/assignment-first-delivery.out" "$TMP_DIR/assignment-first-mode.out")"
+assert_one_expected_conflict "$rc_1" "$rc_2" "$TMP_DIR/assignment-first-delivery.out" "$TMP_DIR/assignment-first-mode.out" "DRIVER_HAS_ACTIVE_JOB" "delivery assignment wins before driver mode switch"
+assert_eq "$(scalar "select status || ':' || driver_id::text from public.sjelle_delivery_jobs where id = '$DELIVERY_6'")" "assigned:$DRIVER_9" "assignment-first delivery remains assigned"
+assert_eq "$(scalar "select selected_mode::text from public.sjelle_driver_profiles where user_id = '$DRIVER_9'")" "delivery" "assignment-first delivery mode remains unchanged"
+
+printf 'PASS: production Sjelle SQL survived concurrent dispatch, offer acceptance, final ride/delivery assignment, offline and mode-switch races, and precise-location privacy checks.\n'

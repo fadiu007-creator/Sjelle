@@ -507,3 +507,18 @@ assert.ok(dispatchConcurrencyTest.includes("DRIVER_HAS_ACTIVE_JOB"), "a losing f
 assert.ok(dispatchConcurrencyTest.includes("one active ride per driver after assignment race") && dispatchConcurrencyTest.includes("one active delivery per driver after assignment race"), "dispatch integration must assert the persisted single-active-job invariant for rides and deliveries");
 assert.ok(dispatchConcurrencyTest.includes("now() - interval '10 minutes'") && dispatchConcurrencyTest.includes("set recorded_at = now() where driver_id in"), "assignment-only drivers must be excluded from earlier dispatch fixtures, then refreshed for final-assignment testing");
 console.log("Sjelle concurrent final ride and delivery assignment guards are exercised against the production database function.");
+
+
+
+const driverAvailabilityMigration = readFileSync("supabase/migrations/20261120091134_sjelle_driver_availability_readiness_consistency.sql", "utf8");
+assert.ok(driverAvailabilityMigration.includes("create or replace function public.sjelle_set_driver_availability") && driverAvailabilityMigration.includes("for update"), "driver availability must serialize through the profile row lock");
+assert.ok(driverAvailabilityMigration.includes("DRIVER_HAS_ACTIVE_JOB") && driverAvailabilityMigration.includes("delete from public.sjelle_driver_locations"), "offline and mode changes must protect active jobs and purge precise GPS atomically");
+const assignmentGuardMigration = readFileSync("supabase/migrations/20261120091145_sjelle_assignment_gps_readiness_consistency.sql", "utf8");
+assert.ok(assignmentGuardMigration.includes("from public.sjelle_driver_profiles") && assignmentGuardMigration.includes("for update"), "final assignment must acquire the same driver-profile row lock as availability changes");
+assert.ok(assignmentGuardMigration.includes("DRIVER_NOT_AVAILABLE") && assignmentGuardMigration.includes("DRIVER_HAS_ACTIVE_JOB"), "final assignment must reject stale availability and active-job conflicts");
+assert.ok(dispatchConcurrencyTest.includes('AVAILABILITY_MIGRATION="$ROOT/supabase/migrations/20261120091134_sjelle_driver_availability_readiness_consistency.sql"'), "dispatch concurrency harness must apply the production availability migration");
+assert.ok(dispatchConcurrencyTest.includes('READINESS_RECONCILIATION_MIGRATION="$ROOT/supabase/migrations/20261128085307_sjelle_reconcile_dispatch_after_evidence_change.sql"'), "dispatch concurrency harness must apply production readiness reconciliation before dispatch triggers");
+assert.ok(dispatchConcurrencyTest.includes("driver offline transition wins before ride assignment") && dispatchConcurrencyTest.includes("ride assignment wins before driver offline transition"), "concurrency integration must exercise both lock orderings for ride/offline races");
+assert.ok(dispatchConcurrencyTest.includes("driver mode switch wins before delivery assignment") && dispatchConcurrencyTest.includes("delivery assignment wins before driver mode switch"), "concurrency integration must exercise both lock orderings for delivery/mode races");
+assert.ok(dispatchConcurrencyTest.includes("offline-first precise location purge") && dispatchConcurrencyTest.includes("active ride retains driver location"), "concurrency integration must verify location privacy and active-trip tracking retention");
+console.log("Sjelle availability/offline/mode transitions serialize with final ride and delivery assignment in both lock orderings.");
