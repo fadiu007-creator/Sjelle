@@ -13,7 +13,9 @@ fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MIGRATION="$ROOT/supabase/migrations/20261129093707_sjelle_single_flight_driver_offers.sql"
+ASSIGNMENT_GUARD_MIGRATION="$ROOT/supabase/migrations/20261120091145_sjelle_assignment_gps_readiness_consistency.sql"
 [[ -f "$MIGRATION" ]] || fail "missing production migration: $MIGRATION"
+[[ -f "$ASSIGNMENT_GUARD_MIGRATION" ]] || fail "missing production assignment guard migration: $ASSIGNMENT_GUARD_MIGRATION"
 command -v psql >/dev/null 2>&1 || fail "psql is required"
 
 PSQL=(psql -X -v ON_ERROR_STOP=1)
@@ -141,6 +143,7 @@ SQL
 # Apply the exact production migration, including its partial unique indexes
 # and both SECURITY DEFINER dispatch functions.
 "${PSQL[@]}" -f "$MIGRATION"
+"${PSQL[@]}" -f "$ASSIGNMENT_GUARD_MIGRATION"
 
 # Widen the race window without modifying production code. The row locks and
 # unique indexes under test are the ones created by the production migration.
@@ -180,16 +183,24 @@ CITY="10000000-0000-4000-8000-000000000001"
 DRIVER="20000000-0000-4000-8000-000000000001"
 DRIVER_2="20000000-0000-4000-8000-000000000002"
 DRIVER_3="20000000-0000-4000-8000-000000000003"
+DRIVER_4="20000000-0000-4000-8000-000000000004"
+DRIVER_5="20000000-0000-4000-8000-000000000005"
 RIDE_1="30000000-0000-4000-8000-000000000001"
 RIDE_2="30000000-0000-4000-8000-000000000002"
 RIDE_3="30000000-0000-4000-8000-000000000003"
 RIDE_4="30000000-0000-4000-8000-000000000004"
 RIDE_5="30000000-0000-4000-8000-000000000005"
+RIDE_6="30000000-0000-4000-8000-000000000006"
+RIDE_7="30000000-0000-4000-8000-000000000007"
 RIDE_OLD="30000000-0000-4000-8000-000000000099"
 ORDER_1="40000000-0000-4000-8000-000000000001"
 ORDER_2="40000000-0000-4000-8000-000000000002"
+ORDER_3="40000000-0000-4000-8000-000000000003"
+ORDER_4="40000000-0000-4000-8000-000000000004"
 DELIVERY_1="50000000-0000-4000-8000-000000000001"
 DELIVERY_2="50000000-0000-4000-8000-000000000002"
+DELIVERY_3="50000000-0000-4000-8000-000000000003"
+DELIVERY_4="50000000-0000-4000-8000-000000000004"
 
 "${PSQL[@]}" <<SQL
 INSERT INTO public.sjelle_cities (id, active, rides_enabled, food_enabled)
@@ -200,26 +211,32 @@ INSERT INTO public.sjelle_driver_profiles
 VALUES
   ('$DRIVER', 'approved', true, '$CITY', 'ride'),
   ('$DRIVER_2', 'approved', true, '$CITY', 'delivery'),
-  ('$DRIVER_3', 'approved', true, '$CITY', 'ride');
+  ('$DRIVER_3', 'approved', true, '$CITY', 'ride'),
+  ('$DRIVER_4', 'approved', true, '$CITY', 'ride'),
+  ('$DRIVER_5', 'approved', true, '$CITY', 'delivery');
 
 INSERT INTO public.sjelle_driver_locations
   (driver_id, recorded_at, latitude, longitude, accuracy_m)
 VALUES
   ('$DRIVER', now(), 42.37, 21.15, 10),
   ('$DRIVER_2', now(), 42.371, 21.151, 12),
-  ('$DRIVER_3', now(), 42.372, 21.152, 14);
+  ('$DRIVER_3', now(), 42.372, 21.152, 14),
+  ('$DRIVER_4', now(), 42.373, 21.153, 16),
+  ('$DRIVER_5', now(), 42.374, 21.154, 18);
 
 INSERT INTO public.sjelle_vehicles
   (driver_id, review_status, document_expires_at, vehicle_type)
 VALUES
   ('$DRIVER', 'approved', current_date + 30, 'sedan'),
   ('$DRIVER_2', 'approved', current_date + 30, 'sedan'),
-  ('$DRIVER_3', 'approved', current_date + 30, 'sedan');
+  ('$DRIVER_3', 'approved', current_date + 30, 'sedan'),
+  ('$DRIVER_4', 'approved', current_date + 30, 'sedan'),
+  ('$DRIVER_5', 'approved', current_date + 30, 'sedan');
 
 INSERT INTO public.sjelle_driver_documents
   (driver_id, document_type, review_status, expires_at)
 SELECT drivers.driver_id, docs.document_type, 'approved', current_date + 30
-FROM unnest(ARRAY['$DRIVER', '$DRIVER_2', '$DRIVER_3']::uuid[]) AS drivers(driver_id)
+FROM unnest(ARRAY['$DRIVER', '$DRIVER_2', '$DRIVER_3', '$DRIVER_4', '$DRIVER_5']::uuid[]) AS drivers(driver_id)
 CROSS JOIN unnest(ARRAY[
   'identity', 'driving_licence', 'vehicle_registration', 'insurance'
 ]::text[]) AS docs(document_type);
@@ -231,22 +248,56 @@ VALUES
   ('$RIDE_2', '$CITY', 42.376, 21.156, 'sedan', 'searching'),
   ('$RIDE_3', '$CITY', 42.377, 21.157, 'sedan', 'searching'),
   ('$RIDE_4', '$CITY', 42.378, 21.158, 'sedan', 'searching'),
-  ('$RIDE_5', '$CITY', 42.379, 21.159, 'sedan', 'driver_assigned');
+  ('$RIDE_5', '$CITY', 42.379, 21.159, 'sedan', 'driver_assigned'),
+  ('$RIDE_6', '$CITY', 42.380, 21.160, 'sedan', 'searching'),
+  ('$RIDE_7', '$CITY', 42.381, 21.161, 'sedan', 'searching');
 
 INSERT INTO public.sjelle_food_orders (id, city_id, status)
 VALUES
   ('$ORDER_1', '$CITY', 'accepted'),
-  ('$ORDER_2', '$CITY', 'accepted');
+  ('$ORDER_2', '$CITY', 'accepted'),
+  ('$ORDER_3', '$CITY', 'accepted'),
+  ('$ORDER_4', '$CITY', 'accepted');
 
 INSERT INTO public.sjelle_delivery_jobs
   (id, order_id, pickup_lat, pickup_lon, status, driver_id)
 VALUES
   ('$DELIVERY_1', '$ORDER_1', 42.375, 21.155, 'searching', NULL),
-  ('$DELIVERY_2', '$ORDER_2', 42.376, 21.156, 'assigned', '$DRIVER_3');
+  ('$DELIVERY_2', '$ORDER_2', 42.376, 21.156, 'assigned', '$DRIVER_3'),
+  ('$DELIVERY_3', '$ORDER_3', 42.377, 21.157, 'searching', NULL),
+  ('$DELIVERY_4', '$ORDER_4', 42.378, 21.158, 'searching', NULL);
 
 UPDATE public.sjelle_rides
    SET driver_id = '$DRIVER_2'
  WHERE id = '$RIDE_5';
+SQL
+
+# Install the production assignment guard after deliberately cross-mode
+# historical fixtures are created. The guard itself comes from the migration.
+"${PSQL[@]}" <<'SQL'
+CREATE TRIGGER sjelle_guard_ride_driver_assignment
+BEFORE INSERT OR UPDATE OF driver_id ON public.sjelle_rides
+FOR EACH ROW EXECUTE FUNCTION public.sjelle_guard_driver_assignment();
+
+CREATE TRIGGER sjelle_guard_delivery_driver_assignment
+BEFORE INSERT OR UPDATE OF driver_id ON public.sjelle_delivery_jobs
+FOR EACH ROW EXECUTE FUNCTION public.sjelle_guard_driver_assignment();
+
+CREATE FUNCTION public.sjelle_test_pause_delivery_assignment()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $function$
+BEGIN
+  IF OLD.status = 'searching' AND NEW.status = 'assigned' THEN
+    PERFORM pg_sleep(1);
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+
+CREATE TRIGGER sjelle_test_pause_delivery_assignment
+BEFORE UPDATE ON public.sjelle_delivery_jobs
+FOR EACH ROW EXECUTE FUNCTION public.sjelle_test_pause_delivery_assignment();
 SQL
 
 TMP_DIR="$(mktemp -d)"
@@ -319,6 +370,24 @@ assert_one_unique_conflict() {
   if ! grep -q "$index_name" "$failed_output"; then
     cat "$failed_output" >&2
     fail "concurrent insert failed for a reason other than $index_name"
+  fi
+}
+
+assert_one_driver_assignment_conflict() {
+  local rc_1="$1" rc_2="$2" output_1="$3" output_2="$4" label="$5"
+  local failed_output
+  if [[ "$rc_1" == "0" && "$rc_2" != "0" ]]; then
+    failed_output="$output_2"
+  elif [[ "$rc_1" != "0" && "$rc_2" == "0" ]]; then
+    failed_output="$output_1"
+  else
+    cat "$output_1" "$output_2" >&2
+    fail "$label: expected exactly one successful assignment and one rejected assignment; exit codes were $rc_1/$rc_2"
+  fi
+
+  if ! grep -q "DRIVER_HAS_ACTIVE_JOB" "$failed_output"; then
+    cat "$failed_output" >&2
+    fail "$label: losing assignment failed for a reason other than DRIVER_HAS_ACTIVE_JOB"
   fi
 }
 
@@ -407,4 +476,21 @@ read -r rc_1 rc_2 <<<"$(run_pair \
   "$TMP_DIR/delivery-index-1.out" "$TMP_DIR/delivery-index-2.out")"
 assert_one_unique_conflict "$rc_1" "$rc_2" "$TMP_DIR/delivery-index-1.out" "$TMP_DIR/delivery-index-2.out" "sjelle_driver_offers_one_pending_per_delivery_idx"
 
-printf 'PASS: production Sjelle dispatch SQL survived concurrent same-job dispatch, competing jobs, stale-offer cleanup, duplicate acceptance, cross-service active-job exclusion, and all three partial-unique-index races.\n'
+# 7. The final production assignment trigger must serialize two distinct rides
+#    competing for the same verified driver, not merely serialize offer creation.
+read -r rc_1 rc_2 <<<"$(run_pair \
+  "update public.sjelle_rides set driver_id = '$DRIVER_4', status = 'driver_assigned', accepted_at = now() where id = '$RIDE_6';" \
+  "update public.sjelle_rides set driver_id = '$DRIVER_4', status = 'driver_assigned', accepted_at = now() where id = '$RIDE_7';" \
+  "$TMP_DIR/assignment-ride-1.out" "$TMP_DIR/assignment-ride-2.out")"
+assert_one_driver_assignment_conflict "$rc_1" "$rc_2" "$TMP_DIR/assignment-ride-1.out" "$TMP_DIR/assignment-ride-2.out" "concurrent ride assignment"
+assert_eq "$(scalar "select count(*) from public.sjelle_rides where driver_id = '$DRIVER_4' and status in ('driver_assigned', 'driver_arriving', 'driver_arrived', 'in_progress')")" "1" "one active ride per driver after assignment race"
+
+# 8. The same database guard must protect the delivery table under the same race.
+read -r rc_1 rc_2 <<<"$(run_pair \
+  "update public.sjelle_delivery_jobs set driver_id = '$DRIVER_5', status = 'assigned', assigned_at = now() where id = '$DELIVERY_3';" \
+  "update public.sjelle_delivery_jobs set driver_id = '$DRIVER_5', status = 'assigned', assigned_at = now() where id = '$DELIVERY_4';" \
+  "$TMP_DIR/assignment-delivery-1.out" "$TMP_DIR/assignment-delivery-2.out")"
+assert_one_driver_assignment_conflict "$rc_1" "$rc_2" "$TMP_DIR/assignment-delivery-1.out" "$TMP_DIR/assignment-delivery-2.out" "concurrent delivery assignment"
+assert_eq "$(scalar "select count(*) from public.sjelle_delivery_jobs where driver_id = '$DRIVER_5' and status in ('assigned', 'arriving', 'arrived', 'in_progress')")" "1" "one active delivery per driver after assignment race"
+
+printf 'PASS: production Sjelle dispatch and assignment SQL survived concurrent same-job dispatch, competing jobs, stale-offer cleanup, duplicate acceptance, cross-service active-job exclusion, unique-index races, and concurrent final ride/delivery assignment guards.\\n'
