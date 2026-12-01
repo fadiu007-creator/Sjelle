@@ -498,3 +498,12 @@ assert.ok(readinessDispatchReconciliation.includes("after update of status, driv
 assert.ok(readinessDispatchReconciliation.includes("revoke all on function public.sjelle_reconcile_driver_dispatch_after_readiness_change(uuid, boolean) from public, anon, authenticated, service_role"), "readiness reconciliation must not be exposed as a callable RPC");
 assert.ok(!readinessDispatchReconciliation.includes("update public.sjelle_rides") && !readinessDispatchReconciliation.includes("update public.sjelle_delivery_jobs"), "readiness reconciliation must not rewrite or interrupt active jobs");
 console.log("Sjelle driver evidence changes withdraw stale offers and safely reconcile online state after active jobs.");
+
+const dispatchConcurrencyTest = readFileSync("scripts/test-sjelle-dispatch-concurrency.sh", "utf8");
+assert.ok(dispatchConcurrencyTest.includes('ASSIGNMENT_GUARD_MIGRATION="$ROOT/supabase/migrations/20261120091145_sjelle_assignment_gps_readiness_consistency.sql"'), "dispatch integration must load the exact production final-assignment guard migration");
+assert.ok(dispatchConcurrencyTest.includes("CREATE TRIGGER sjelle_guard_ride_driver_assignment") && dispatchConcurrencyTest.includes("CREATE TRIGGER sjelle_guard_delivery_driver_assignment"), "dispatch integration must attach the production assignment guard to both job tables");
+assert.ok(dispatchConcurrencyTest.includes("concurrent ride assignment") && dispatchConcurrencyTest.includes("concurrent delivery assignment"), "dispatch integration must race distinct jobs against the same driver in both services");
+assert.ok(dispatchConcurrencyTest.includes("DRIVER_HAS_ACTIVE_JOB"), "a losing final assignment must be rejected by the production active-job guard, not by a test-only constraint");
+assert.ok(dispatchConcurrencyTest.includes("one active ride per driver after assignment race") && dispatchConcurrencyTest.includes("one active delivery per driver after assignment race"), "dispatch integration must assert the persisted single-active-job invariant for rides and deliveries");
+assert.ok(dispatchConcurrencyTest.includes("now() - interval '10 minutes'") && dispatchConcurrencyTest.includes("set recorded_at = now() where driver_id in"), "assignment-only drivers must be excluded from earlier dispatch fixtures, then refreshed for final-assignment testing");
+console.log("Sjelle concurrent final ride and delivery assignment guards are exercised against the production database function.");
