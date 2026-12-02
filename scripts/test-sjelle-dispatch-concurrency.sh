@@ -636,12 +636,12 @@ assert_eq "$(scalar "select selected_mode::text from public.sjelle_driver_profil
 psql -X -v ON_ERROR_STOP=1 -c "select public.sjelle_set_driver_availability('$DRIVER_10'::uuid, true, 'ride');"
 psql -X -v ON_ERROR_STOP=1 <<SQL
 CREATE FUNCTION public.sjelle_test_pause_driver_location_refresh()
-RETURNS trigger LANGUAGE plpgsql AS $function$
+RETURNS trigger LANGUAGE plpgsql AS \$function\$
 BEGIN
   IF OLD.driver_id = '$DRIVER_10'::uuid THEN PERFORM pg_sleep(1); END IF;
   RETURN NEW;
 END;
-$function$;
+\$function\$;
 CREATE TRIGGER sjelle_test_pause_driver_location_refresh
 BEFORE UPDATE ON public.sjelle_driver_locations
 FOR EACH ROW EXECUTE FUNCTION public.sjelle_test_pause_driver_location_refresh();
