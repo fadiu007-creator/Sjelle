@@ -14,10 +14,12 @@ fi
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MIGRATION="$ROOT/supabase/migrations/20261129093707_sjelle_single_flight_driver_offers.sql"
 AVAILABILITY_MIGRATION="$ROOT/supabase/migrations/20261120091134_sjelle_driver_availability_readiness_consistency.sql"
+GPS_TRANSITIONS_MIGRATION="$ROOT/supabase/migrations/20261114093553_sjelle_serialize_driver_gps_transitions.sql"
 ASSIGNMENT_GUARD_MIGRATION="$ROOT/supabase/migrations/20261120091145_sjelle_assignment_gps_readiness_consistency.sql"
 READINESS_RECONCILIATION_MIGRATION="$ROOT/supabase/migrations/20261128085307_sjelle_reconcile_dispatch_after_evidence_change.sql"
 [[ -f "$MIGRATION" ]] || fail "missing production dispatch migration: $MIGRATION"
 [[ -f "$AVAILABILITY_MIGRATION" ]] || fail "missing production availability migration: $AVAILABILITY_MIGRATION"
+[[ -f "$GPS_TRANSITIONS_MIGRATION" ]] || fail "missing production GPS transition migration: $GPS_TRANSITIONS_MIGRATION"
 [[ -f "$ASSIGNMENT_GUARD_MIGRATION" ]] || fail "missing production assignment guard migration: $ASSIGNMENT_GUARD_MIGRATION"
 [[ -f "$READINESS_RECONCILIATION_MIGRATION" ]] || fail "missing production readiness reconciliation migration: $READINESS_RECONCILIATION_MIGRATION"
 command -v psql >/dev/null 2>&1 || fail "psql is required"
@@ -70,7 +72,9 @@ CREATE TABLE public.sjelle_driver_locations (
   recorded_at timestamptz NOT NULL,
   latitude double precision NOT NULL,
   longitude double precision NOT NULL,
-  accuracy_m double precision NOT NULL
+  accuracy_m double precision NOT NULL,
+  heading_degrees double precision,
+  updated_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE public.sjelle_vehicles (
@@ -148,6 +152,7 @@ SQL
 # Install the production availability RPC and final-assignment guard function.
 # Readiness reconciliation and dispatch are installed after fixture construction.
 "${PSQL[@]}" -f "$AVAILABILITY_MIGRATION"
+"${PSQL[@]}" -f "$GPS_TRANSITIONS_MIGRATION"
 "${PSQL[@]}" -f "$ASSIGNMENT_GUARD_MIGRATION"
 
 # Widen the race window without modifying production code. The row locks and
@@ -194,6 +199,8 @@ DRIVER_6="20000000-0000-4000-8000-000000000006"
 DRIVER_7="20000000-0000-4000-8000-000000000007"
 DRIVER_8="20000000-0000-4000-8000-000000000008"
 DRIVER_9="20000000-0000-4000-8000-000000000009"
+DRIVER_10="20000000-0000-4000-8000-000000000010"
+DRIVER_11="20000000-0000-4000-8000-000000000011"
 RIDE_1="30000000-0000-4000-8000-000000000001"
 RIDE_2="30000000-0000-4000-8000-000000000002"
 RIDE_3="30000000-0000-4000-8000-000000000003"
@@ -232,7 +239,9 @@ VALUES
   ('$DRIVER_6', 'approved', false, '$CITY', 'ride'),
   ('$DRIVER_7', 'approved', false, '$CITY', 'ride'),
   ('$DRIVER_8', 'approved', false, '$CITY', 'delivery'),
-  ('$DRIVER_9', 'approved', false, '$CITY', 'delivery');
+  ('$DRIVER_9', 'approved', false, '$CITY', 'delivery'),
+  ('$DRIVER_10', 'approved', false, '$CITY', 'ride'),
+  ('$DRIVER_11', 'approved', false, '$CITY', 'ride');
 
 INSERT INTO public.sjelle_driver_locations
   (driver_id, recorded_at, latitude, longitude, accuracy_m)
@@ -245,7 +254,9 @@ VALUES
   ('$DRIVER_6', now() - interval '10 minutes', 42.375, 21.155, 20),
   ('$DRIVER_7', now() - interval '10 minutes', 42.376, 21.156, 22),
   ('$DRIVER_8', now() - interval '10 minutes', 42.377, 21.157, 24),
-  ('$DRIVER_9', now() - interval '10 minutes', 42.378, 21.158, 26);
+  ('$DRIVER_9', now() - interval '10 minutes', 42.378, 21.158, 26),
+  ('$DRIVER_10', now(), 42.379, 21.159, 28),
+  ('$DRIVER_11', now(), 42.380, 21.160, 30);
 
 INSERT INTO public.sjelle_vehicles
   (driver_id, review_status, document_expires_at, vehicle_type)
@@ -258,12 +269,14 @@ VALUES
   ('$DRIVER_6', 'approved', current_date + 30, 'sedan'),
   ('$DRIVER_7', 'approved', current_date + 30, 'sedan'),
   ('$DRIVER_8', 'approved', current_date + 30, 'sedan'),
-  ('$DRIVER_9', 'approved', current_date + 30, 'sedan');
+  ('$DRIVER_9', 'approved', current_date + 30, 'sedan'),
+  ('$DRIVER_10', 'approved', current_date + 30, 'sedan'),
+  ('$DRIVER_11', 'approved', current_date + 30, 'sedan');
 
 INSERT INTO public.sjelle_driver_documents
   (driver_id, document_type, review_status, expires_at)
 SELECT drivers.driver_id, docs.document_type, 'approved', current_date + 30
-FROM unnest(ARRAY['$DRIVER', '$DRIVER_2', '$DRIVER_3', '$DRIVER_4', '$DRIVER_5', '$DRIVER_6', '$DRIVER_7', '$DRIVER_8', '$DRIVER_9']::uuid[]) AS drivers(driver_id)
+FROM unnest(ARRAY['$DRIVER', '$DRIVER_2', '$DRIVER_3', '$DRIVER_4', '$DRIVER_5', '$DRIVER_6', '$DRIVER_7', '$DRIVER_8', '$DRIVER_9', '$DRIVER_10', '$DRIVER_11']::uuid[]) AS drivers(driver_id)
 CROSS JOIN unnest(ARRAY[
   'identity', 'driving_licence', 'vehicle_registration', 'insurance'
 ]::text[]) AS docs(document_type);
@@ -614,4 +627,66 @@ assert_one_expected_conflict "$rc_1" "$rc_2" "$TMP_DIR/assignment-first-delivery
 assert_eq "$(scalar "select status || ':' || driver_id::text from public.sjelle_delivery_jobs where id = '$DELIVERY_6'")" "assigned:$DRIVER_9" "assignment-first delivery remains assigned"
 assert_eq "$(scalar "select selected_mode::text from public.sjelle_driver_profiles where user_id = '$DRIVER_9'")" "delivery" "assignment-first delivery mode remains unchanged"
 
-printf 'PASS: production Sjelle SQL survived concurrent dispatch, offer acceptance, final ride/delivery assignment, offline and mode-switch races, and precise-location privacy checks.\n'
+
+# 13. GPS refresh wins the profile lock first; the later offline transaction
+# deletes the committed fix before its own state change commits.
+psql -X -v ON_ERROR_STOP=1 -c "select public.sjelle_set_driver_availability('$DRIVER_10'::uuid, true, 'ride');"
+psql -X -v ON_ERROR_STOP=1 <<SQL
+CREATE FUNCTION public.sjelle_test_pause_driver_location_refresh()
+RETURNS trigger LANGUAGE plpgsql AS $function$
+BEGIN
+  IF OLD.driver_id = '$DRIVER_10'::uuid THEN PERFORM pg_sleep(1); END IF;
+  RETURN NEW;
+END;
+$function$;
+CREATE TRIGGER sjelle_test_pause_driver_location_refresh
+BEFORE UPDATE ON public.sjelle_driver_locations
+FOR EACH ROW EXECUTE FUNCTION public.sjelle_test_pause_driver_location_refresh();
+SQL
+read -r rc_1 rc_2 <<<"$(run_pair "select public.sjelle_update_driver_location_if_online('$DRIVER_10'::uuid, 42.381, 21.161, 15, 180);" "select public.sjelle_set_driver_availability('$DRIVER_10'::uuid, false, 'ride');" "$TMP_DIR/gps-refresh-first-update.out" "$TMP_DIR/gps-refresh-first-offline.out")"
+assert_both_succeeded "$rc_1" "$rc_2" "$TMP_DIR/gps-refresh-first-update.out" "$TMP_DIR/gps-refresh-first-offline.out" "GPS refresh wins before offline"
+assert_eq "$(scalar "select online::text from public.sjelle_driver_profiles where user_id = '$DRIVER_10'")" "false" "GPS-refresh-first driver final availability"
+assert_eq "$(scalar "select count(*) from public.sjelle_driver_locations where driver_id = '$DRIVER_10'")" "0" "offline must purge a GPS refresh that committed first"
+
+# 14. Offline wins the profile lock first; a later GPS refresh must return
+# DRIVER_OFFLINE and must not recreate a precise location row.
+psql -X -v ON_ERROR_STOP=1 -c "select public.sjelle_set_driver_availability('$DRIVER_11'::uuid, true, 'ride');"
+read -r rc_1 rc_2 <<<"$(run_pair "select public.sjelle_set_driver_availability('$DRIVER_11'::uuid, false, 'ride');" "select public.sjelle_update_driver_location_if_online('$DRIVER_11'::uuid, 42.382, 21.162, 15, 90);" "$TMP_DIR/offline-first-gps-offline.out" "$TMP_DIR/offline-first-gps-refresh.out")"
+assert_one_expected_conflict "$rc_1" "$rc_2" "$TMP_DIR/offline-first-gps-offline.out" "$TMP_DIR/offline-first-gps-refresh.out" "DRIVER_OFFLINE" "offline transition wins before GPS refresh"
+assert_eq "$(scalar "select online::text from public.sjelle_driver_profiles where user_id = '$DRIVER_11'")" "false" "offline-first GPS profile state"
+assert_eq "$(scalar "select count(*) from public.sjelle_driver_locations where driver_id = '$DRIVER_11'")" "0" "offline-first GPS refresh must not recreate location"
+
+# 15. Re-online requires a new fresh GPS fix. Missing, out-of-Kosovo and
+# inaccurate fixes must fail without leaving the driver online or storing GPS.
+set +e
+psql -X -v ON_ERROR_STOP=1 -Atq -c "select public.sjelle_set_driver_availability('$DRIVER_11'::uuid, true, 'ride');" >"$TMP_DIR/reonline-without-gps.out" 2>&1
+rc=$?
+set -e
+[[ "$rc" != "0" ]] || fail "driver unexpectedly went online without a fresh GPS fix"
+grep -q "DRIVER_LOCATION_REQUIRED" "$TMP_DIR/reonline-without-gps.out" || { cat "$TMP_DIR/reonline-without-gps.out" >&2; fail "missing GPS returned the wrong readiness error"; }
+
+set +e
+psql -X -v ON_ERROR_STOP=1 -Atq -c "select public.sjelle_set_driver_availability_with_location('$DRIVER_11'::uuid, true, 'ride', 45.0, 21.0, 10);" >"$TMP_DIR/reonline-outside-kosovo.out" 2>&1
+rc=$?
+set -e
+[[ "$rc" != "0" ]] || fail "out-of-Kosovo GPS fix unexpectedly enabled availability"
+grep -q "INVALID_LOCATION" "$TMP_DIR/reonline-outside-kosovo.out" || { cat "$TMP_DIR/reonline-outside-kosovo.out" >&2; fail "out-of-Kosovo GPS returned the wrong error"; }
+
+set +e
+psql -X -v ON_ERROR_STOP=1 -Atq -c "select public.sjelle_set_driver_availability_with_location('$DRIVER_11'::uuid, true, 'ride', 42.383, 21.163, 1501);" >"$TMP_DIR/reonline-inaccurate-gps.out" 2>&1
+rc=$?
+set -e
+[[ "$rc" != "0" ]] || fail "inaccurate GPS fix unexpectedly enabled availability"
+grep -q "GPS_ACCURACY_TOO_LOW" "$TMP_DIR/reonline-inaccurate-gps.out" || { cat "$TMP_DIR/reonline-inaccurate-gps.out" >&2; fail "inaccurate GPS returned the wrong error"; }
+assert_eq "$(scalar "select online::text from public.sjelle_driver_profiles where user_id = '$DRIVER_11'")" "false" "invalid GPS attempts must preserve offline state"
+assert_eq "$(scalar "select count(*) from public.sjelle_driver_locations where driver_id = '$DRIVER_11'")" "0" "invalid GPS attempts must not store precise location"
+
+# The atomic first-fix path restores online availability and GPS together.
+psql -X -v ON_ERROR_STOP=1 -c "select public.sjelle_set_driver_availability_with_location('$DRIVER_11'::uuid, true, 'ride', 42.384, 21.164, 20);"
+assert_eq "$(scalar "select online::text from public.sjelle_driver_profiles where user_id = '$DRIVER_11'")" "true" "valid first GPS fix must enable availability"
+assert_eq "$(scalar "select count(*) from public.sjelle_driver_locations where driver_id = '$DRIVER_11' and recorded_at >= now() - interval '2 minutes' and accuracy_m between 0 and 1500")" "1" "valid first GPS fix must be fresh and persisted"
+psql -X -v ON_ERROR_STOP=1 -c "select public.sjelle_set_driver_availability('$DRIVER_11'::uuid, false, 'ride');"
+assert_eq "$(scalar "select count(*) from public.sjelle_driver_locations where driver_id = '$DRIVER_11'")" "0" "final offline transition must purge recovered GPS"
+psql -X -v ON_ERROR_STOP=1 -c "DROP TRIGGER sjelle_test_pause_driver_location_refresh ON public.sjelle_driver_locations; DROP FUNCTION public.sjelle_test_pause_driver_location_refresh();"
+
+printf 'PASS: production Sjelle SQL survived dispatch, assignment, availability, GPS refresh/offline races, atomic first-fix recovery and precise-location privacy checks.\n'

@@ -522,3 +522,21 @@ assert.ok(dispatchConcurrencyTest.includes("driver offline transition wins befor
 assert.ok(dispatchConcurrencyTest.includes("driver mode switch wins before delivery assignment") && dispatchConcurrencyTest.includes("delivery assignment wins before driver mode switch"), "concurrency integration must exercise both lock orderings for delivery/mode races");
 assert.ok(dispatchConcurrencyTest.includes("offline-first precise location purge") && dispatchConcurrencyTest.includes("active ride retains driver location"), "concurrency integration must verify location privacy and active-trip tracking retention");
 console.log("Sjelle availability/offline/mode transitions serialize with final ride and delivery assignment in both lock orderings.");
+
+const gpsTransitionsMigration = readFileSync("supabase/migrations/20261114093553_sjelle_serialize_driver_gps_transitions.sql", "utf8");
+assert.ok(gpsTransitionsMigration.includes("sjelle_update_driver_location_if_online") && gpsTransitionsMigration.includes("for update"), "live GPS refresh must lock and recheck the driver profile");
+assert.ok(gpsTransitionsMigration.includes("if not v_profile.online") && gpsTransitionsMigration.includes("DRIVER_OFFLINE"), "live GPS refresh must fail after offline commits");
+assert.ok(gpsTransitionsMigration.includes("sjelle_set_driver_availability_with_location") && gpsTransitionsMigration.includes("return public.sjelle_set_driver_availability"), "the first GPS fix and online transition must share one database transaction");
+assert.ok(dispatchConcurrencyTest.includes('GPS_TRANSITIONS_MIGRATION="$ROOT/supabase/migrations/20261114093553_sjelle_serialize_driver_gps_transitions.sql"'), "dispatch integration must apply the production GPS serialization migration");
+assert.ok(dispatchConcurrencyTest.includes("GPS refresh wins before offline") && dispatchConcurrencyTest.includes("offline transition wins before GPS refresh"), "GPS integration must test both profile-lock orderings");
+assert.ok(dispatchConcurrencyTest.includes("DRIVER_LOCATION_REQUIRED") && dispatchConcurrencyTest.includes("GPS_ACCURACY_TOO_LOW") && dispatchConcurrencyTest.includes("INVALID_LOCATION"), "GPS recovery must reject missing, inaccurate and out-of-area fixes");
+assert.ok(dispatchConcurrencyTest.includes("sjelle_set_driver_availability_with_location") && dispatchConcurrencyTest.includes("valid first GPS fix must be fresh and persisted"), "GPS recovery must prove an atomic fresh first fix restores online availability");
+console.log("Sjelle GPS refresh/offline races and atomic first-fix recovery are covered by production SQL integration.");
+
+const jobTransitionIdempotency = readFileSync("supabase/migrations/20261125090159_sjelle_idempotent_driver_job_transitions.sql", "utf8");
+assert.ok(jobTransitionIdempotency.includes("pg_advisory_xact_lock") && jobTransitionIdempotency.includes("IDEMPOTENCY_KEY_REUSED"), "driver job transitions must serialize idempotency keys and reject mismatched reuse");
+assert.ok(jobTransitionIdempotency.includes("return v_existing.response || jsonb_build_object('replayed', true)"), "driver job retries must replay the original persisted response");
+const cashCollectionLedger = readFileSync("supabase/migrations/20261108082416_sjelle_cash_collection_ledger.sql", "utf8");
+assert.ok(cashCollectionLedger.includes("cash_collection_customer_due_cleared") && cashCollectionLedger.includes("cash_collection_driver_received"), "cash collection must post both customer due and driver cash accounts");
+assert.ok(cashCollectionLedger.includes("on conflict (idempotency_key) do nothing"), "cash collection ledger writes must be idempotent");
+console.log("Sjelle trip-transition idempotency and balanced cash-ledger invariants remain guarded.");

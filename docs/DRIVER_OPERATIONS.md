@@ -126,3 +126,17 @@ Both the ride and delivery assignment triggers call the same guard. A failed che
 ## Readiness evidence writes and assignment locking
 
 Driver document uploads/reviews and vehicle registration/reviews now acquire the same driver-profile row lock used by ride and delivery assignment before the evidence mutation is committed. This serializes pending/rejected/expired document changes and vehicle revocations against the final assignment check. If a review or upload wins the lock first, the assignment sees the new readiness state; if assignment wins first, the evidence change waits until that assignment transaction commits. The database remains authoritative even when the admin and driver portals use separate HTTP requests.
+
+## GPS refresh/offline race and recovery integration
+
+The PostgreSQL 17 CI harness also runs the production GPS transition migration and checks both lock orderings:
+
+- If a live GPS refresh locks the driver profile first, it may commit; the following offline transaction then removes that precise fix before the offline state commits.
+- If the offline transaction locks the profile first, the later GPS refresh must return `DRIVER_OFFLINE` and must not recreate a location row.
+- After offline cleanup, a driver cannot go online without a new fresh GPS fix.
+- The atomic first-fix availability RPC rejects missing, out-of-Kosovo and inaccurate coordinates without leaving the profile online or persisting an invalid fix.
+- A valid Kosovo GPS fix and the online transition commit together; a subsequent offline action deletes the stored precise location.
+
+These tests apply the repository's production SQL migrations to a disposable PostgreSQL 17 CI database. They do not create production driver supply, and they do not replace device/browser permission, background-throttling, network-reconnection or real-driver field testing.
+
+The separate operational cash limitation remains: a successful database cash declaration and balanced ledger posting do not prove physical cash changed hands. Production cash reconciliation still requires genuine completed jobs and administrator handovers.
