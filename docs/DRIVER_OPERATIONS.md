@@ -129,7 +129,7 @@ Driver document uploads/reviews and vehicle registration/reviews now acquire the
 
 ## GPS refresh/offline race and recovery integration
 
-The PostgreSQL 17 CI harness also runs the production GPS transition migration and checks both lock orderings:
+The PostgreSQL 17 CI harness also runs the production atomic-availability and GPS-transition migrations and checks both lock orderings:
 
 - If a live GPS refresh locks the driver profile first, it may commit; the following offline transaction then removes that precise fix before the offline state commits.
 - If the offline transaction locks the profile first, the later GPS refresh must return `DRIVER_OFFLINE` and must not recreate a location row.

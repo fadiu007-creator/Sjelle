@@ -14,11 +14,13 @@ fi
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MIGRATION="$ROOT/supabase/migrations/20261129093707_sjelle_single_flight_driver_offers.sql"
 AVAILABILITY_MIGRATION="$ROOT/supabase/migrations/20261120091134_sjelle_driver_availability_readiness_consistency.sql"
+GPS_AVAILABILITY_MIGRATION="$ROOT/supabase/migrations/20261114091207_sjelle_atomic_driver_location_availability.sql"
 GPS_TRANSITIONS_MIGRATION="$ROOT/supabase/migrations/20261114093553_sjelle_serialize_driver_gps_transitions.sql"
 ASSIGNMENT_GUARD_MIGRATION="$ROOT/supabase/migrations/20261120091145_sjelle_assignment_gps_readiness_consistency.sql"
 READINESS_RECONCILIATION_MIGRATION="$ROOT/supabase/migrations/20261128085307_sjelle_reconcile_dispatch_after_evidence_change.sql"
 [[ -f "$MIGRATION" ]] || fail "missing production dispatch migration: $MIGRATION"
 [[ -f "$AVAILABILITY_MIGRATION" ]] || fail "missing production availability migration: $AVAILABILITY_MIGRATION"
+[[ -f "$GPS_AVAILABILITY_MIGRATION" ]] || fail "missing production atomic GPS availability migration: $GPS_AVAILABILITY_MIGRATION"
 [[ -f "$GPS_TRANSITIONS_MIGRATION" ]] || fail "missing production GPS transition migration: $GPS_TRANSITIONS_MIGRATION"
 [[ -f "$ASSIGNMENT_GUARD_MIGRATION" ]] || fail "missing production assignment guard migration: $ASSIGNMENT_GUARD_MIGRATION"
 [[ -f "$READINESS_RECONCILIATION_MIGRATION" ]] || fail "missing production readiness reconciliation migration: $READINESS_RECONCILIATION_MIGRATION"
@@ -151,8 +153,9 @@ SQL
 
 # Install the production availability RPC and final-assignment guard function.
 # Readiness reconciliation and dispatch are installed after fixture construction.
-"${PSQL[@]}" -f "$AVAILABILITY_MIGRATION"
+"${PSQL[@]}" -f "$GPS_AVAILABILITY_MIGRATION"
 "${PSQL[@]}" -f "$GPS_TRANSITIONS_MIGRATION"
+"${PSQL[@]}" -f "$AVAILABILITY_MIGRATION"
 "${PSQL[@]}" -f "$ASSIGNMENT_GUARD_MIGRATION"
 
 # Widen the race window without modifying production code. The row locks and
