@@ -53,6 +53,35 @@ jobs:
           "$HOME/.deno/bin/deno" check supabase/functions/sjelle-api/index.ts
 
 
+  cash-ledger-integration:
+    name: PostgreSQL cash ledger integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: sjelle_ci
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d sjelle_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGDATABASE: sjelle_ci
+      PGUSER: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install --yes postgresql-client
+      - name: Exercise production cash collection and handover SQL
+        run: bash scripts/test-sjelle-cash-ledger.sh
+
   dispatch-concurrency:
     name: PostgreSQL dispatch concurrency integration
     runs-on: ubuntu-latest
