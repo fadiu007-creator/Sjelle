@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+[[ "${PGHOST:-}" == "127.0.0.1" && "${PGDATABASE:-}" == "sjelle_ci" ]] || fail "refusing to run outside disposable sjelle_ci PostgreSQL"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+COLLECTION="$ROOT/supabase/migrations/20261108082416_sjelle_cash_collection_ledger.sql"
+HANDOVER="$ROOT/supabase/migrations/20261124083441_sjelle_driver_cash_handover_workflow.sql"
+[[ -f "$COLLECTION" && -f "$HANDOVER" ]] || fail "required production cash migrations are missing"
+command -v psql >/dev/null || fail "psql is required"
+PSQL=(psql -X -v ON_ERROR_STOP=1)
+MAJOR="$("${PSQL[@]}" -Atq -c "select current_setting('server_version_num')::int / 10000")"
+[[ "$MAJOR" == 17 ]] || fail "expected PostgreSQL 17, found $MAJOR"
+
+"${PSQL[@]}" <<'SQL'
+create extension if not exists pgcrypto;
+create schema if not exists auth;
+create table auth.users(id uuid primary key);
+do $roles$
+begin
+  if not exists(select 1 from pg_roles where rolname='anon') then create role anon nologin; end if;
+  if not exists(select 1 from pg_roles where rolname='authenticated') then create role authenticated nologin; end if;
+  if not exists(select 1 from pg_roles where rolname='service_role') then create role service_role nologin; end if;
+end $roles$;
+create type public.sjelle_cash_status as enum ('due','collected');
+create type public.sjelle_app_role as enum ('admin','customer','driver');
+create table public.sjelle_driver_profiles(
+  user_id uuid primary key, review_status text not null, city_id uuid, online boolean not null default false
+);
+create table public.sjelle_user_roles(user_id uuid not null, role public.sjelle_app_role not null);
+create table public.sjelle_rides(
+  id uuid primary key, customer_id uuid not null, driver_id uuid not null,
+  status text not null, payment_method text not null,
+  quoted_amount_cents bigint, final_amount_cents bigint,
+  sjelle_cash_status public.sjelle_cash_status not null default 'due'
+);
+create table public.sjelle_food_orders(
+  id uuid primary key, customer_id uuid not null, status text not null,
+  payment_method text not null, total_cents bigint not null,
+  sjelle_cash_status public.sjelle_cash_status not null default 'due'
+);
+create table public.sjelle_delivery_jobs(
+  id uuid primary key, order_id uuid not null, driver_id uuid, created_at timestamptz not null default now()
+);
+create table public.sjelle_ledger_entries(
+  id uuid primary key default gen_random_uuid(),
+  related_ride_id uuid, related_order_id uuid,
+  account_type text not null, account_user_id uuid,
+  amount_cents bigint not null check(amount_cents <> 0),
+  currency char(3) not null default 'EUR',
+  entry_type text not null, idempotency_key text not null unique,
+  metadata jsonb not null default '{}'::jsonb, created_at timestamptz not null default now(),
+  constraint sjelle_ledger_entries_check check(related_ride_id is not null or related_order_id is not null),
+  constraint sjelle_ledger_entries_account_type_check check(account_type in ('customer_cash_due','driver_cash_collected','driver_payable','platform_revenue','platform_cash_on_hand','merchant_payable','refund_due','adjustment'))
+);
+create table public.sjelle_audit_logs(
+  id uuid primary key default gen_random_uuid(), actor_id uuid not null,
+  action text not null, target_type text not null, target_id text not null,
+  reason text, metadata jsonb not null default '{}'::jsonb, created_at timestamptz not null default now()
+);
+SQL
+
+"${PSQL[@]}" -f "$COLLECTION"
+"${PSQL[@]}" -f "$HANDOVER"
+
+CUSTOMER=10000000-0000-4000-8000-000000000001
+DRIVER=20000000-0000-4000-8000-000000000001
+ADMIN=30000000-0000-4000-8000-000000000001
+RIDE=40000000-0000-4000-8000-000000000001
+ORDER=50000000-0000-4000-8000-000000000001
+DELIVERY=60000000-0000-4000-8000-000000000001
+
+"${PSQL[@]}" <<SQL
+insert into auth.users(id) values ('$CUSTOMER'),('$DRIVER'),('$ADMIN');
+insert into public.sjelle_driver_profiles(user_id,review_status) values ('$DRIVER','approved');
+insert into public.sjelle_user_roles(user_id,role) values ('$ADMIN','admin');
+insert into public.sjelle_rides(id,customer_id,driver_id,status,payment_method,quoted_amount_cents,final_amount_cents)
+values ('$RIDE','$CUSTOMER','$DRIVER','completed','cash',1250,1300);
+insert into public.sjelle_food_orders(id,customer_id,status,payment_method,total_cents)
+values ('$ORDER','$CUSTOMER','delivered','cash',2400);
+insert into public.sjelle_delivery_jobs(id,order_id,driver_id)
+values ('$DELIVERY','$ORDER','$DRIVER');
+update public.sjelle_rides set sjelle_cash_status='collected' where id='$RIDE';
+update public.sjelle_food_orders set sjelle_cash_status='collected' where id='$ORDER';
+do $assert$
+declare n integer; total bigint;
+begin
+  select count(*) into n from public.sjelle_ledger_entries;
+  if n <> 4 then raise exception 'expected four collection entries, got %',n; end if;
+  select sum(amount_cents) into total from public.sjelle_ledger_entries;
+  if total <> 0 then raise exception 'collection movements are not balanced: %',total; end if;
+end $assert$;
+-- Replaying the terminal cash flag must not add another posting.
+update public.sjelle_rides set sjelle_cash_status='due' where id='$RIDE';
+update public.sjelle_rides set sjelle_cash_status='collected' where id='$RIDE';
+do $assert$
+begin
+  if (select count(*) from public.sjelle_ledger_entries) <> 4 then
+    raise exception 'collection replay created duplicate ledger entries';
+  end if;
+end $assert$;
+-- A partial handover reduces the driver liability and increases platform cash.
+select public.sjelle_record_driver_cash_handover(
+  '$ADMIN','$DRIVER',1000,'cash-handover-test-0001','CI receipt'
+);
+do $assert$
+declare driver_balance bigint; platform_balance bigint; handovers integer;
+begin
+  select sum(amount_cents) into driver_balance from public.sjelle_ledger_entries
+   where account_type='driver_cash_collected' and account_user_id='$DRIVER';
+  select sum(amount_cents) into platform_balance from public.sjelle_ledger_entries
+   where account_type='platform_cash_on_hand';
+  select count(*) into handovers from public.sjelle_cash_handovers;
+  if driver_balance <> 2700 then raise exception 'wrong driver balance after handover: %',driver_balance; end if;
+  if platform_balance <> 1000 then raise exception 'wrong platform cash: %',platform_balance; end if;
+  if handovers <> 1 then raise exception 'expected one handover, got %',handovers; end if;
+end $assert$;
+-- Same key and same parameters is an idempotent replay.
+select public.sjelle_record_driver_cash_handover(
+  '$ADMIN','$DRIVER',1000,'cash-handover-test-0001','CI receipt'
+);
+do $assert$
+begin
+  if (select count(*) from public.sjelle_cash_handovers) <> 1 then
+    raise exception 'handover replay created a duplicate';
+  end if;
+end $assert$;
+-- Same key with changed parameters must be rejected.
+do $assert$
+begin
+  begin
+    perform public.sjelle_record_driver_cash_handover(
+      '$ADMIN','$DRIVER',900,'cash-handover-test-0001','CI receipt'
+    );
+    raise exception 'expected IDEMPOTENCY_KEY_REUSED';
+  exception when others then
+    if sqlerrm not like '%IDEMPOTENCY_KEY_REUSED%' then raise; end if;
+  end;
+end $assert$;
+-- Over-collection/over-handover is rejected without changing balances.
+do $assert$
+begin
+  begin
+    perform public.sjelle_record_driver_cash_handover(
+      '$ADMIN','$DRIVER',999999,'cash-handover-test-0002','too much'
+    );
+    raise exception 'expected CASH_HANDOVER_EXCEEDS_BALANCE';
+  exception when others then
+    if sqlerrm not like '%CASH_HANDOVER_EXCEEDS_BALANCE%' then raise; end if;
+  end;
+end $assert$;
+do $assert$
+begin
+  if (select count(*) from public.sjelle_cash_handovers) <> 1 then
+    raise exception 'rejected handover left a persisted record';
+  end if;
+  if (select count(*) from public.sjelle_ledger_entries where account_type='platform_cash_on_hand') <> 1 then
+    raise exception 'rejected handover changed platform cash';
+  end if;
+end $assert$;
+-- Audit failure must roll back the handover row and both ledger movements.
+create function public.sjelle_test_reject_cash_audit()
+returns trigger language plpgsql as $function$
+begin raise exception 'TEST_AUDIT_FAILURE'; end;
+$function$;
+create trigger sjelle_test_reject_cash_audit
+before insert on public.sjelle_audit_logs
+for each row execute function public.sjelle_test_reject_cash_audit();
+do $assert$
+begin
+  begin
+    perform public.sjelle_record_driver_cash_handover(
+      '$ADMIN','$DRIVER',500,'cash-handover-test-0003','rollback test'
+    );
+    raise exception 'expected audit failure';
+  exception when others then
+    if sqlerrm not like '%TEST_AUDIT_FAILURE%' then raise; end if;
+  end;
+end $assert$;
+do $assert$
+begin
+  if (select count(*) from public.sjelle_cash_handovers) <> 1 then
+    raise exception 'audit failure did not roll back handover row';
+  end if;
+  if (select count(*) from public.sjelle_ledger_entries where account_type='platform_cash_on_hand') <> 1 then
+    raise exception 'audit failure did not roll back ledger movements';
+  end if;
+end $assert$;
+select 'PASS: production Sjelle cash collection and handover migrations passed isolated PostgreSQL accounting tests' as result;
+SQL
