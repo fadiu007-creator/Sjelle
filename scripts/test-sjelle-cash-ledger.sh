@@ -82,28 +82,28 @@ insert into public.sjelle_delivery_jobs(id,order_id,driver_id)
 values ('$DELIVERY','$ORDER','$DRIVER');
 update public.sjelle_rides set sjelle_cash_status='collected' where id='$RIDE';
 update public.sjelle_food_orders set sjelle_cash_status='collected' where id='$ORDER';
-do $assert$
+do \$assert\$
 declare n integer; total bigint;
 begin
   select count(*) into n from public.sjelle_ledger_entries;
   if n <> 4 then raise exception 'expected four collection entries, got %',n; end if;
   select sum(amount_cents) into total from public.sjelle_ledger_entries;
   if total <> 0 then raise exception 'collection movements are not balanced: %',total; end if;
-end $assert$;
+end \$assert\$;
 -- Replaying the terminal cash flag must not add another posting.
 update public.sjelle_rides set sjelle_cash_status='due' where id='$RIDE';
 update public.sjelle_rides set sjelle_cash_status='collected' where id='$RIDE';
-do $assert$
+do \$assert\$
 begin
   if (select count(*) from public.sjelle_ledger_entries) <> 4 then
     raise exception 'collection replay created duplicate ledger entries';
   end if;
-end $assert$;
+end \$assert\$;
 -- A partial handover reduces the driver liability and increases platform cash.
 select public.sjelle_record_driver_cash_handover(
   '$ADMIN','$DRIVER',1000,'cash-handover-test-0001','CI receipt'
 );
-do $assert$
+do \$assert\$
 declare driver_balance bigint; platform_balance bigint; handovers integer;
 begin
   select sum(amount_cents) into driver_balance from public.sjelle_ledger_entries
@@ -114,19 +114,19 @@ begin
   if driver_balance <> 2700 then raise exception 'wrong driver balance after handover: %',driver_balance; end if;
   if platform_balance <> 1000 then raise exception 'wrong platform cash: %',platform_balance; end if;
   if handovers <> 1 then raise exception 'expected one handover, got %',handovers; end if;
-end $assert$;
+end \$assert\$;
 -- Same key and same parameters is an idempotent replay.
 select public.sjelle_record_driver_cash_handover(
   '$ADMIN','$DRIVER',1000,'cash-handover-test-0001','CI receipt'
 );
-do $assert$
+do \$assert\$
 begin
   if (select count(*) from public.sjelle_cash_handovers) <> 1 then
     raise exception 'handover replay created a duplicate';
   end if;
-end $assert$;
+end \$assert\$;
 -- Same key with changed parameters must be rejected.
-do $assert$
+do \$assert\$
 begin
   begin
     perform public.sjelle_record_driver_cash_handover(
@@ -136,9 +136,9 @@ begin
   exception when others then
     if sqlerrm not like '%IDEMPOTENCY_KEY_REUSED%' then raise; end if;
   end;
-end $assert$;
+end \$assert\$;
 -- Over-collection/over-handover is rejected without changing balances.
-do $assert$
+do \$assert\$
 begin
   begin
     perform public.sjelle_record_driver_cash_handover(
@@ -148,8 +148,8 @@ begin
   exception when others then
     if sqlerrm not like '%CASH_HANDOVER_EXCEEDS_BALANCE%' then raise; end if;
   end;
-end $assert$;
-do $assert$
+end \$assert\$;
+do \$assert\$
 begin
   if (select count(*) from public.sjelle_cash_handovers) <> 1 then
     raise exception 'rejected handover left a persisted record';
@@ -157,16 +157,16 @@ begin
   if (select count(*) from public.sjelle_ledger_entries where account_type='platform_cash_on_hand') <> 1 then
     raise exception 'rejected handover changed platform cash';
   end if;
-end $assert$;
+end \$assert\$;
 -- Audit failure must roll back the handover row and both ledger movements.
 create function public.sjelle_test_reject_cash_audit()
-returns trigger language plpgsql as $function$
+returns trigger language plpgsql as \$function\$
 begin raise exception 'TEST_AUDIT_FAILURE'; end;
-$function$;
+\$function\$;
 create trigger sjelle_test_reject_cash_audit
 before insert on public.sjelle_audit_logs
 for each row execute function public.sjelle_test_reject_cash_audit();
-do $assert$
+do \$assert\$
 begin
   begin
     perform public.sjelle_record_driver_cash_handover(
@@ -176,8 +176,8 @@ begin
   exception when others then
     if sqlerrm not like '%TEST_AUDIT_FAILURE%' then raise; end if;
   end;
-end $assert$;
-do $assert$
+end \$assert\$;
+do \$assert\$
 begin
   if (select count(*) from public.sjelle_cash_handovers) <> 1 then
     raise exception 'audit failure did not roll back handover row';
@@ -185,6 +185,6 @@ begin
   if (select count(*) from public.sjelle_ledger_entries where account_type='platform_cash_on_hand') <> 1 then
     raise exception 'audit failure did not roll back ledger movements';
   end if;
-end $assert$;
+end \$assert\$;
 select 'PASS: production Sjelle cash collection and handover migrations passed isolated PostgreSQL accounting tests' as result;
 SQL
