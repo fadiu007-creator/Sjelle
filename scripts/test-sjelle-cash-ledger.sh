@@ -186,5 +186,55 @@ begin
     raise exception 'audit failure did not roll back ledger movements';
   end if;
 end \$assert\$;
+-- Zero-value cash jobs are valid but must not create forbidden zero-value ledger rows.
+insert into public.sjelle_rides(id,customer_id,driver_id,status,payment_method,quoted_amount_cents,final_amount_cents)
+values ('40000000-0000-4000-8000-000000000002','$CUSTOMER','$DRIVER','completed','cash',0,0);
+update public.sjelle_rides
+   set sjelle_cash_status='collected'
+ where id='40000000-0000-4000-8000-000000000002';
+do \\$assert\\$
+begin
+  if (select count(*) from public.sjelle_ledger_entries) <> 6 then
+    raise exception 'zero-value job unexpectedly created ledger movements';
+  end if;
+end \\$assert\\$;
+-- Reconciliation summary must include all six movements and preserve signed balances.
+do \\$assert\\$
+declare page jsonb; total text; returned integer; has_more boolean; driver_net text; platform_net text;
+begin
+  page := public.sjelle_admin_reconciliation_page(
+    '2000-01-01 00:00:00+00','2100-01-01 00:00:00+00',250,null,null
+  );
+  total := page #>> '{meta,total_entries}';
+  returned := (page #>> '{meta,returned}')::integer;
+  has_more := (page #>> '{meta,has_more}')::boolean;
+  select item->>'net_amount_cents' into driver_net
+    from jsonb_array_elements(page->'summary') item
+   where item->>'account_type'='driver_cash_collected';
+  select item->>'net_amount_cents' into platform_net
+    from jsonb_array_elements(page->'summary') item
+   where item->>'account_type'='platform_cash_on_hand';
+  if total <> '6' or returned <> 6 or has_more then
+    raise exception 'reconciliation page metadata incorrect: %',page->'meta';
+  end if;
+  if driver_net <> '2700' or platform_net <> '1000' then
+    raise exception 'reconciliation signed balances incorrect: driver %, platform %',driver_net,platform_net;
+  end if;
+end \\$assert\\$;
+-- Privileged cash RPCs must not be executable by public client roles.
+do \\$assert\\$
+begin
+  if has_function_privilege('anon','public.sjelle_record_driver_cash_handover(uuid,uuid,bigint,text,text)','EXECUTE')
+     or has_function_privilege('authenticated','public.sjelle_record_driver_cash_handover(uuid,uuid,bigint,text,text)','EXECUTE') then
+    raise exception 'cash handover RPC is executable by a client role';
+  end if;
+  if not has_function_privilege('service_role','public.sjelle_record_driver_cash_handover(uuid,uuid,bigint,text,text)','EXECUTE') then
+    raise exception 'service_role cannot execute cash handover RPC';
+  end if;
+  if has_function_privilege('anon','public.sjelle_admin_reconciliation_page(timestamptz,timestamptz,integer,timestamptz,uuid)','EXECUTE')
+     or has_function_privilege('authenticated','public.sjelle_admin_reconciliation_page(timestamptz,timestamptz,integer,timestamptz,uuid)','EXECUTE') then
+    raise exception 'reconciliation RPC is executable by a client role';
+  end if;
+end \\$assert\\$;
 select 'PASS: production Sjelle cash collection and handover migrations passed isolated PostgreSQL accounting tests' as result;
 SQL
