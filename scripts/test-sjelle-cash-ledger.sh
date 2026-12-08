@@ -192,14 +192,14 @@ values ('40000000-0000-4000-8000-000000000002','$CUSTOMER','$DRIVER','completed'
 update public.sjelle_rides
    set sjelle_cash_status='collected'
  where id='40000000-0000-4000-8000-000000000002';
-do \\$assert\\$
+do \$assert\$
 begin
   if (select count(*) from public.sjelle_ledger_entries) <> 6 then
     raise exception 'zero-value job unexpectedly created ledger movements';
   end if;
-end \\$assert\\$;
+end \$assert\$;
 -- Reconciliation summary must include all six movements and preserve signed balances.
-do \\$assert\\$
+do \$assert\$
 declare page jsonb; total text; returned integer; has_more boolean; driver_net text; platform_net text;
 begin
   page := public.sjelle_admin_reconciliation_page(
@@ -220,9 +220,9 @@ begin
   if driver_net <> '2700' or platform_net <> '1000' then
     raise exception 'reconciliation signed balances incorrect: driver %, platform %',driver_net,platform_net;
   end if;
-end \\$assert\\$;
+end \$assert\$;
 -- Privileged cash RPCs must not be executable by public client roles.
-do \\$assert\\$
+do \$assert\$
 begin
   if has_function_privilege('anon','public.sjelle_record_driver_cash_handover(uuid,uuid,bigint,text,text)','EXECUTE')
      or has_function_privilege('authenticated','public.sjelle_record_driver_cash_handover(uuid,uuid,bigint,text,text)','EXECUTE') then
@@ -235,6 +235,6 @@ begin
      or has_function_privilege('authenticated','public.sjelle_admin_reconciliation_page(timestamptz,timestamptz,integer,timestamptz,uuid)','EXECUTE') then
     raise exception 'reconciliation RPC is executable by a client role';
   end if;
-end \\$assert\\$;
+end \$assert\$;
 select 'PASS: production Sjelle cash collection and handover migrations passed isolated PostgreSQL accounting tests' as result;
 SQL
