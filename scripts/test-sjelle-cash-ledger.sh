@@ -221,6 +221,68 @@ begin
     raise exception 'reconciliation signed balances incorrect: driver %, platform %',driver_net,platform_net;
   end if;
 end \$assert\$;
+-- Reconciliation keyset pagination must return every row exactly once across pages.
+do \\$assert\\$
+declare first_page jsonb; second_page jsonb; third_page jsonb; c1 jsonb; c2 jsonb;
+begin
+  first_page := public.sjelle_admin_reconciliation_page(
+    '2000-01-01 00:00:00+00','2100-01-01 00:00:00+00',2,null,null
+  );
+  if (first_page #>> '{meta,returned}')::integer <> 2
+     or (first_page #>> '{meta,has_more}')::boolean is not true then
+    raise exception 'first reconciliation page metadata incorrect: %', first_page->'meta';
+  end if;
+  c1 := first_page #> '{meta,next_cursor}';
+  if c1 is null or c1 = 'null'::jsonb then raise exception 'first page omitted next cursor'; end if;
+  second_page := public.sjelle_admin_reconciliation_page(
+    '2000-01-01 00:00:00+00','2100-01-01 00:00:00+00',2,
+    (c1->>'created_at')::timestamptz,(c1->>'id')::uuid
+  );
+  if (second_page #>> '{meta,returned}')::integer <> 2
+     or (second_page #>> '{meta,has_more}')::boolean is not true then
+    raise exception 'second reconciliation page metadata incorrect: %', second_page->'meta';
+  end if;
+  c2 := second_page #> '{meta,next_cursor}';
+  if c2 is null or c2 = 'null'::jsonb then raise exception 'second page omitted next cursor'; end if;
+  third_page := public.sjelle_admin_reconciliation_page(
+    '2000-01-01 00:00:00+00','2100-01-01 00:00:00+00',2,
+    (c2->>'created_at')::timestamptz,(c2->>'id')::uuid
+  );
+  if (third_page #>> '{meta,returned}')::integer <> 2
+     or (third_page #>> '{meta,has_more}')::boolean is not false
+     or third_page #> '{meta,next_cursor}' <> 'null'::jsonb then
+    raise exception 'final reconciliation page metadata incorrect: %', third_page->'meta';
+  end if;
+  if (select count(distinct id) from (
+      select (item->>'id')::uuid id from jsonb_array_elements(first_page->'data') item
+      union all
+      select (item->>'id')::uuid id from jsonb_array_elements(second_page->'data') item
+      union all
+      select (item->>'id')::uuid id from jsonb_array_elements(third_page->'data') item
+    ) pages) <> 6 then
+    raise exception 'reconciliation pagination duplicated or skipped entries';
+  end if;
+end \\$assert\\$;
+-- Invalid page sizes and partially specified cursors must be rejected.
+do \\$assert\\$
+begin
+  begin
+    perform public.sjelle_admin_reconciliation_page(
+      '2000-01-01 00:00:00+00','2100-01-01 00:00:00+00',0,null,null
+    );
+    raise exception 'expected INVALID_PAGE_SIZE';
+  exception when others then
+    if sqlerrm not like '%INVALID_PAGE_SIZE%' then raise; end if;
+  end;
+  begin
+    perform public.sjelle_admin_reconciliation_page(
+      '2000-01-01 00:00:00+00','2100-01-01 00:00:00+00',10,now(),null
+    );
+    raise exception 'expected INVALID_RECONCILIATION_CURSOR';
+  exception when others then
+    if sqlerrm not like '%INVALID_RECONCILIATION_CURSOR%' then raise; end if;
+  end;
+end \\$assert\\$;
 -- Privileged cash RPCs must not be executable by public client roles.
 do \$assert\$
 begin
