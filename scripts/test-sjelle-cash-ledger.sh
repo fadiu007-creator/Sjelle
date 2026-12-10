@@ -222,7 +222,7 @@ begin
   end if;
 end \$assert\$;
 -- Reconciliation keyset pagination must return every row exactly once across pages.
-do \\$assert\\$
+do \$assert\\$
 declare first_page jsonb; second_page jsonb; third_page jsonb; c1 jsonb; c2 jsonb;
 begin
   first_page := public.sjelle_admin_reconciliation_page(
@@ -262,9 +262,9 @@ begin
     ) pages) <> 6 then
     raise exception 'reconciliation pagination duplicated or skipped entries';
   end if;
-end \\$assert\\$;
+end \$assert\\$;
 -- Invalid page sizes and partially specified cursors must be rejected.
-do \\$assert\\$
+do \$assert\\$
 begin
   begin
     perform public.sjelle_admin_reconciliation_page(
@@ -282,7 +282,7 @@ begin
   exception when others then
     if sqlerrm not like '%INVALID_RECONCILIATION_CURSOR%' then raise; end if;
   end;
-end \\$assert\\$;
+end \$assert\\$;
 -- Privileged cash RPCs must not be executable by public client roles.
 do \$assert\$
 begin
