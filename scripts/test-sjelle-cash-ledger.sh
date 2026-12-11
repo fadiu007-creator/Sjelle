@@ -300,3 +300,39 @@ begin
 end \$assert\$;
 select 'PASS: production Sjelle cash collection and handover migrations passed isolated PostgreSQL accounting tests' as result;
 SQL
+
+# Competing administrator handovers must serialize against one driver's balance.
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+set +e
+psql -X -v ON_ERROR_STOP=1 -Atq -c "select public.sjelle_record_driver_cash_handover('$ADMIN','$DRIVER',2000,'cash-handover-race-0001','race A')" >"$TMP_DIR/a" 2>&1 &
+PID_A=$!
+sleep 0.05
+psql -X -v ON_ERROR_STOP=1 -Atq -c "select public.sjelle_record_driver_cash_handover('$ADMIN','$DRIVER',2000,'cash-handover-race-0002','race B')" >"$TMP_DIR/b" 2>&1 &
+PID_B=$!
+wait "$PID_A"; RC_A=$?
+wait "$PID_B"; RC_B=$?
+set -e
+if [[ "$RC_A" == "0" && "$RC_B" != "0" ]]; then
+  grep -q 'CASH_HANDOVER_EXCEEDS_BALANCE' "$TMP_DIR/b" || { cat "$TMP_DIR/b" >&2; fail "unexpected competing handover failure"; }
+elif [[ "$RC_B" == "0" && "$RC_A" != "0" ]]; then
+  grep -q 'CASH_HANDOVER_EXCEEDS_BALANCE' "$TMP_DIR/a" || { cat "$TMP_DIR/a" >&2; fail "unexpected competing handover failure"; }
+else
+  cat "$TMP_DIR/a" "$TMP_DIR/b" >&2
+  fail "expected exactly one competing handover to succeed"
+fi
+"${PSQL[@]}" <<SQL
+do \\$assert\\$
+begin
+  if (select count(*) from public.sjelle_cash_handovers) <> 2 then
+    raise exception 'unexpected concurrent handover row count';
+  end if;
+  if (select sum(amount_cents) from public.sjelle_ledger_entries where account_type='driver_cash_collected' and account_user_id='$DRIVER') <> 700 then
+    raise exception 'incorrect driver balance after competing handovers';
+  end if;
+  if (select sum(amount_cents) from public.sjelle_ledger_entries where account_type='platform_cash_on_hand') <> 3000 then
+    raise exception 'incorrect platform cash after competing handovers';
+  end if;
+end \\$assert\\$;
+SQL
+printf 'PASS: competing administrator handovers serialize without overdrawing driver cash\\n'
