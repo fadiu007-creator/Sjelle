@@ -322,7 +322,7 @@ else
   fail "expected exactly one competing handover to succeed"
 fi
 "${PSQL[@]}" <<SQL
-do \\$assert\\$
+do \$assert\$
 begin
   if (select count(*) from public.sjelle_cash_handovers) <> 2 then
     raise exception 'unexpected concurrent handover row count';
@@ -333,6 +333,6 @@ begin
   if (select sum(amount_cents) from public.sjelle_ledger_entries where account_type='platform_cash_on_hand') <> 3000 then
     raise exception 'incorrect platform cash after competing handovers';
   end if;
-end \\$assert\\$;
+end \$assert\$;
 SQL
-printf 'PASS: competing administrator handovers serialize without overdrawing driver cash\\n'
+printf 'PASS: competing administrator handovers serialize without overdrawing driver cash\n'
