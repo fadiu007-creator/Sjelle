@@ -186,6 +186,10 @@ begin
     raise exception 'audit failure did not roll back ledger movements';
   end if;
 end \$assert\$;
+-- Remove the injected failure before testing independent concurrent handovers.
+-- The audit rollback scenario above deliberately installed this trigger.
+drop trigger sjelle_test_reject_cash_audit on public.sjelle_audit_logs;
+
 -- Zero-value cash jobs are valid but must not create forbidden zero-value ledger rows.
 insert into public.sjelle_rides(id,customer_id,driver_id,status,payment_method,quoted_amount_cents,final_amount_cents)
 values ('40000000-0000-4000-8000-000000000002','$CUSTOMER','$DRIVER','completed','cash',0,0);
