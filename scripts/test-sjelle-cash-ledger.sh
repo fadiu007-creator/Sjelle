@@ -340,3 +340,41 @@ begin
 end \$assert\$;
 SQL
 printf 'PASS: competing administrator handovers serialize without overdrawing driver cash\n'
+# Cash collection and handover must share the same per-driver advisory lock.
+# Starting balance is 700; a new 500 collection races a 1000 handover.
+RACE_RIDE=40000000-0000-4000-8000-000000000003
+"${PSQL[@]}" -c "insert into public.sjelle_rides(id,customer_id,driver_id,status,payment_method,quoted_amount_cents,final_amount_cents) values ('$RACE_RIDE','$CUSTOMER','$DRIVER','completed','cash',500,500)"
+set +e
+psql -X -v ON_ERROR_STOP=1 -Atq -c "update public.sjelle_rides set sjelle_cash_status='collected' where id='$RACE_RIDE'" >"$TMP_DIR/collection" 2>&1 &
+PID_COLLECTION=$!
+sleep 0.02
+psql -X -v ON_ERROR_STOP=1 -Atq -c "select public.sjelle_record_driver_cash_handover('$ADMIN','$DRIVER',1000,'cash-handover-race-0003','collection race')" >"$TMP_DIR/handover" 2>&1 &
+PID_HANDOVER=$!
+wait "$PID_COLLECTION"; RC_COLLECTION=$?
+wait "$PID_HANDOVER"; RC_HANDOVER=$?
+set -e
+[[ "$RC_COLLECTION" == "0" ]] || { cat "$TMP_DIR/collection" >&2; fail "cash collection failed during handover race"; }
+if [[ "$RC_HANDOVER" != "0" ]]; then
+  grep -q 'CASH_HANDOVER_EXCEEDS_BALANCE' "$TMP_DIR/handover" || { cat "$TMP_DIR/handover" >&2; fail "unexpected handover race failure"; }
+fi
+"${PSQL[@]}" <<SQL
+do \\$assert\\$
+declare driver_balance bigint; platform_balance bigint; handovers integer;
+begin
+  select sum(amount_cents) into driver_balance from public.sjelle_ledger_entries
+   where account_type='driver_cash_collected' and account_user_id='$DRIVER';
+  select sum(amount_cents) into platform_balance from public.sjelle_ledger_entries
+   where account_type='platform_cash_on_hand';
+  select count(*) into handovers from public.sjelle_cash_handovers;
+  if $RC_HANDOVER = 0 then
+    if driver_balance <> 200 or platform_balance <> 4000 or handovers <> 3 then
+      raise exception 'collection-first race totals incorrect: driver %, platform %, handovers %',driver_balance,platform_balance,handovers;
+    end if;
+  else
+    if driver_balance <> 1200 or platform_balance <> 3000 or handovers <> 2 then
+      raise exception 'handover-first race totals incorrect: driver %, platform %, handovers %',driver_balance,platform_balance,handovers;
+    end if;
+  end if;
+end \\$assert\\$;
+SQL
+printf 'PASS: cash collection and administrator handover serialize on the same driver lock\\n'
