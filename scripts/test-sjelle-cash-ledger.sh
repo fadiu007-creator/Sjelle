@@ -358,7 +358,7 @@ if [[ "$RC_HANDOVER" != "0" ]]; then
   grep -q 'CASH_HANDOVER_EXCEEDS_BALANCE' "$TMP_DIR/handover" || { cat "$TMP_DIR/handover" >&2; fail "unexpected handover race failure"; }
 fi
 "${PSQL[@]}" <<SQL
-do \\$assert\\$
+do \$assert\$
 declare driver_balance bigint; platform_balance bigint; handovers integer;
 begin
   select sum(amount_cents) into driver_balance from public.sjelle_ledger_entries
