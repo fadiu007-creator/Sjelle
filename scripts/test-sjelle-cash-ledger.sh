@@ -375,6 +375,6 @@ begin
       raise exception 'handover-first race totals incorrect: driver %, platform %, handovers %',driver_balance,platform_balance,handovers;
     end if;
   end if;
-end \\$assert\\$;
+end \$assert\$;
 SQL
 printf 'PASS: cash collection and administrator handover serialize on the same driver lock\\n'
