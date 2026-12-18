@@ -34,12 +34,20 @@ const foodTransitions: Record<FoodOrderStatus, readonly FoodOrderStatus[]> = {
   delivery_failed: [],
 };
 
+export function isRideStatus(value: unknown): value is RideStatus {
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(rideTransitions, value);
+}
+
+export function isFoodOrderStatus(value: unknown): value is FoodOrderStatus {
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(foodTransitions, value);
+}
+
 export function canTransitionRide(from: RideStatus, to: RideStatus): boolean {
-  return rideTransitions[from].includes(to);
+  return isRideStatus(from) && isRideStatus(to) && rideTransitions[from].includes(to);
 }
 
 export function canTransitionFoodOrder(from: FoodOrderStatus, to: FoodOrderStatus): boolean {
-  return foodTransitions[from].includes(to);
+  return isFoodOrderStatus(from) && isFoodOrderStatus(to) && foodTransitions[from].includes(to);
 }
 
 export function assertRideTransition(from: RideStatus, to: RideStatus): void {
