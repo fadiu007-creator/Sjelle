@@ -5,6 +5,8 @@ import {
   canTransitionFoodOrder,
   assertRideTransition,
   assertFoodOrderTransition,
+  isRideStatus,
+  isFoodOrderStatus,
   type RideStatus,
   type FoodOrderStatus,
 } from "../src/domain/state-machines.ts";
@@ -92,4 +94,18 @@ test("courier cannot pick up an order before restaurant readiness and assignment
   assert.equal(canTransitionFoodOrder("ready_for_pickup", "picked_up"), false);
   assert.equal(canTransitionFoodOrder("submitted", "courier_assigned"), false);
   assert.equal(canTransitionFoodOrder("courier_assigned", "delivered"), false);
+});
+
+test("unknown persisted lifecycle values are rejected safely", () => {
+  const invalid = "legacy_or_corrupt_status";
+  assert.equal(isRideStatus(invalid), false);
+  assert.equal(isFoodOrderStatus(invalid), false);
+  assert.equal(canTransitionRide(invalid as RideStatus, "searching"), false);
+  assert.equal(canTransitionRide("searching", invalid as RideStatus), false);
+  assert.equal(canTransitionFoodOrder(invalid as FoodOrderStatus, "submitted"), false);
+  assert.equal(canTransitionFoodOrder("submitted", invalid as FoodOrderStatus), false);
+  assert.throws(() => assertRideTransition(invalid as RideStatus, "searching"), /Invalid ride transition/);
+  assert.throws(() => assertFoodOrderTransition(invalid as FoodOrderStatus, "submitted"), /Invalid food order transition/);
+  assert.equal(isRideStatus(null), false);
+  assert.equal(isFoodOrderStatus(42), false);
 });
