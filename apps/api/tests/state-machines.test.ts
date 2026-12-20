@@ -109,3 +109,18 @@ test("unknown persisted lifecycle values are rejected safely", () => {
   assert.equal(isRideStatus(null), false);
   assert.equal(isFoodOrderStatus(42), false);
 });
+
+
+test("non-string runtime values produce domain errors rather than formatter TypeErrors", () => {
+  const invalid = Symbol("corrupt_status");
+  assert.equal(isRideStatus(invalid), false);
+  assert.equal(isFoodOrderStatus(invalid), false);
+  assert.throws(
+    () => assertRideTransition(invalid as unknown as RideStatus, "searching"),
+    /Invalid ride transition: Symbol\(corrupt_status\) -> searching/,
+  );
+  assert.throws(
+    () => assertFoodOrderTransition(invalid as unknown as FoodOrderStatus, "submitted"),
+    /Invalid food order transition: Symbol\(corrupt_status\) -> submitted/,
+  );
+});
