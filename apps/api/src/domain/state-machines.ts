@@ -51,9 +51,9 @@ export function canTransitionFoodOrder(from: FoodOrderStatus, to: FoodOrderStatu
 }
 
 export function assertRideTransition(from: RideStatus, to: RideStatus): void {
-  if (!canTransitionRide(from, to)) throw new Error(`Invalid ride transition: ${from} -> ${to}`);
+  if (!canTransitionRide(from, to)) throw new Error(`Invalid ride transition: ${String(from)} -> ${String(to)}`);
 }
 
 export function assertFoodOrderTransition(from: FoodOrderStatus, to: FoodOrderStatus): void {
-  if (!canTransitionFoodOrder(from, to)) throw new Error(`Invalid food order transition: ${from} -> ${to}`);
+  if (!canTransitionFoodOrder(from, to)) throw new Error(`Invalid food order transition: ${String(from)} -> ${String(to)}`);
 }
