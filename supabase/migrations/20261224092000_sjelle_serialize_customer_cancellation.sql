@@ -57,8 +57,14 @@ begin
     jsonb_build_object('reason', 'customer_cancelled')
   );
 
-  insert into public.sjelle_audit_logs(actor_id, action, target_type, target_id)
-  values (p_customer_id, 'ride.cancelled', 'ride', v_ride.id::text);
+  insert into public.sjelle_audit_logs(actor_id, action, target_type, target_id, metadata)
+  values (
+    p_customer_id,
+    'ride.cancelled',
+    'ride',
+    v_ride.id::text,
+    jsonb_build_object('reason', 'customer_cancelled')
+  );
 
   return jsonb_build_object('id', v_ride.id, 'status', v_ride.status);
 end;
