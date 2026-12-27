@@ -700,4 +700,73 @@ psql -X -v ON_ERROR_STOP=1 -c "select public.sjelle_set_driver_availability('$DR
 assert_eq "$(scalar "select count(*) from public.sjelle_driver_locations where driver_id = '$DRIVER_11'")" "0" "final offline transition must purge recovered GPS"
 psql -X -v ON_ERROR_STOP=1 -c "DROP TRIGGER sjelle_test_pause_driver_location_refresh ON public.sjelle_driver_locations; DROP FUNCTION public.sjelle_test_pause_driver_location_refresh();"
 
+
+# 16. Customer cancellation and driver acceptance serialize on the same job lock.
+CUSTOMER="60000000-0000-4000-8000-000000000001"
+RIDE_CANCEL_FIRST="30000000-0000-4000-8000-000000000101"
+RIDE_ACCEPT_FIRST="30000000-0000-4000-8000-000000000102"
+DRIVER_CANCEL_FIRST="$DRIVER_10"
+DRIVER_ACCEPT_FIRST="$DRIVER_11"
+
+"${PSQL[@]}" -c "select public.sjelle_set_driver_availability_with_location('$DRIVER_CANCEL_FIRST'::uuid, true, 'ride', 42.385, 21.165, 20);"
+"${PSQL[@]}" -c "select public.sjelle_set_driver_availability_with_location('$DRIVER_ACCEPT_FIRST'::uuid, true, 'ride', 42.386, 21.166, 20);"
+"${PSQL[@]}" <<SQL
+INSERT INTO public.sjelle_rides
+  (id, city_id, pickup_lat, pickup_lon, vehicle_type, status, customer_id)
+VALUES
+  ('$RIDE_CANCEL_FIRST', '$CITY', 42.385, 21.165, 'sedan', 'searching', '$CUSTOMER'),
+  ('$RIDE_ACCEPT_FIRST', '$CITY', 42.386, 21.166, 'sedan', 'searching', '$CUSTOMER');
+
+INSERT INTO public.sjelle_driver_offers
+  (driver_id, job_kind, ride_id, status, expires_at)
+VALUES
+  ('$DRIVER_CANCEL_FIRST', 'ride', '$RIDE_CANCEL_FIRST', 'offered', now() + interval '2 minutes'),
+  ('$DRIVER_ACCEPT_FIRST', 'ride', '$RIDE_ACCEPT_FIRST', 'offered', now() + interval '2 minutes');
+SQL
+
+"${PSQL[@]}" <<'SQL'
+CREATE FUNCTION public.sjelle_test_pause_customer_cancellation()
+RETURNS trigger LANGUAGE plpgsql AS $function$
+BEGIN
+  IF NEW.status = 'cancelled_by_customer' THEN PERFORM pg_sleep(1); END IF;
+  RETURN NEW;
+END;
+$function$;
+CREATE TRIGGER sjelle_test_pause_customer_cancellation
+BEFORE UPDATE ON public.sjelle_rides
+FOR EACH ROW EXECUTE FUNCTION public.sjelle_test_pause_customer_cancellation();
+SQL
+
+# Cancellation wins: acceptance waits for the advisory lock and sees a terminal job.
+OFFER_CANCEL_FIRST="$(scalar "select id from public.sjelle_driver_offers where ride_id = '$RIDE_CANCEL_FIRST' and status = 'offered'")"
+read -r rc_1 rc_2 <<<"$(run_pair \
+  "select public.sjelle_cancel_ride('$CUSTOMER'::uuid, '$RIDE_CANCEL_FIRST'::uuid);" \
+  "select public.sjelle_respond_driver_offer('$DRIVER_CANCEL_FIRST'::uuid, '$OFFER_CANCEL_FIRST'::uuid, 'accept');" \
+  "$TMP_DIR/cancel-first-cancel.out" "$TMP_DIR/cancel-first-accept.out")"
+assert_both_succeeded "$rc_1" "$rc_2" "$TMP_DIR/cancel-first-cancel.out" "$TMP_DIR/cancel-first-accept.out" "cancellation wins acceptance race"
+assert_eq "$(count_matches '"status": "job_not_available"' "$TMP_DIR/cancel-first-accept.out")" "1" "acceptance after cancellation response"
+assert_eq "$(scalar "select status from public.sjelle_rides where id = '$RIDE_CANCEL_FIRST'")" "cancelled_by_customer" "cancellation-first ride state"
+assert_eq "$(scalar "select status from public.sjelle_driver_offers where id = '$OFFER_CANCEL_FIRST'")" "withdrawn" "cancellation-first offer state"
+assert_eq "$(scalar "select count(*) from public.sjelle_ride_events where ride_id = '$RIDE_CANCEL_FIRST' and event_type = 'ride.cancelled'")" "1" "cancellation-first event count"
+assert_eq "$(scalar "select count(*) from public.sjelle_audit_logs where target_id = '$RIDE_CANCEL_FIRST' and action = 'ride.cancelled' and metadata->>'reason' = 'customer_cancelled'")" "1" "cancellation-first audit count"
+
+# Acceptance wins: cancellation waits, then receives RIDE_NOT_CANCELLABLE.
+OFFER_ACCEPT_FIRST="$(scalar "select id from public.sjelle_driver_offers where ride_id = '$RIDE_ACCEPT_FIRST' and status = 'offered'")"
+read -r rc_1 rc_2 <<<"$(run_pair \
+  "select public.sjelle_respond_driver_offer('$DRIVER_ACCEPT_FIRST'::uuid, '$OFFER_ACCEPT_FIRST'::uuid, 'accept');" \
+  "select public.sjelle_cancel_ride('$CUSTOMER'::uuid, '$RIDE_ACCEPT_FIRST'::uuid);" \
+  "$TMP_DIR/accept-first-accept.out" "$TMP_DIR/accept-first-cancel.out")"
+[[ "$rc_1" == "0" ]] || { cat "$TMP_DIR/accept-first-accept.out" >&2; fail "acceptance-first transaction failed"; }
+[[ "$rc_2" != "0" ]] && grep -q "RIDE_NOT_CANCELLABLE" "$TMP_DIR/accept-first-cancel.out" || { cat "$TMP_DIR/accept-first-cancel.out" >&2; fail "cancellation must lose after assignment"; }
+assert_eq "$(scalar "select status || ':' || driver_id::text from public.sjelle_rides where id = '$RIDE_ACCEPT_FIRST'")" "driver_assigned:$DRIVER_ACCEPT_FIRST" "acceptance-first ride state"
+assert_eq "$(scalar "select status from public.sjelle_driver_offers where id = '$OFFER_ACCEPT_FIRST'")" "accepted" "acceptance-first offer state"
+assert_eq "$(scalar "select count(*) from public.sjelle_ride_events where ride_id = '$RIDE_ACCEPT_FIRST' and event_type = 'ride.cancelled'")" "0" "acceptance-first cancellation event count"
+assert_eq "$(scalar "select count(*) from public.sjelle_audit_logs where target_id = '$RIDE_ACCEPT_FIRST' and action = 'ride.cancelled'")" "0" "acceptance-first cancellation audit count"
+
+# Cancellation remains restricted to the trusted service role.
+assert_eq "$(scalar "select has_function_privilege('anon', 'public.sjelle_cancel_ride(uuid,uuid)', 'EXECUTE')::text")" "false" "anonymous cancellation privilege"
+assert_eq "$(scalar "select has_function_privilege('authenticated', 'public.sjelle_cancel_ride(uuid,uuid)', 'EXECUTE')::text")" "false" "authenticated cancellation privilege"
+assert_eq "$(scalar "select has_function_privilege('service_role', 'public.sjelle_cancel_ride(uuid,uuid)', 'EXECUTE')::text")" "true" "service role cancellation privilege"
+"${PSQL[@]}" -c "DROP TRIGGER sjelle_test_pause_customer_cancellation ON public.sjelle_rides; DROP FUNCTION public.sjelle_test_pause_customer_cancellation();"
+
 printf 'PASS: production Sjelle SQL survived dispatch, assignment, availability, GPS refresh/offline races, atomic first-fix recovery and precise-location privacy checks.\n'
