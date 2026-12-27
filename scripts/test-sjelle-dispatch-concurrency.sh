@@ -18,12 +18,14 @@ GPS_AVAILABILITY_MIGRATION="$ROOT/supabase/migrations/20261114091207_sjelle_atom
 GPS_TRANSITIONS_MIGRATION="$ROOT/supabase/migrations/20261114093553_sjelle_serialize_driver_gps_transitions.sql"
 ASSIGNMENT_GUARD_MIGRATION="$ROOT/supabase/migrations/20261120091145_sjelle_assignment_gps_readiness_consistency.sql"
 READINESS_RECONCILIATION_MIGRATION="$ROOT/supabase/migrations/20261128085307_sjelle_reconcile_dispatch_after_evidence_change.sql"
+CANCELLATION_MIGRATION="$ROOT/supabase/migrations/20261224092000_sjelle_serialize_customer_cancellation.sql"
 [[ -f "$MIGRATION" ]] || fail "missing production dispatch migration: $MIGRATION"
 [[ -f "$AVAILABILITY_MIGRATION" ]] || fail "missing production availability migration: $AVAILABILITY_MIGRATION"
 [[ -f "$GPS_AVAILABILITY_MIGRATION" ]] || fail "missing production atomic GPS availability migration: $GPS_AVAILABILITY_MIGRATION"
 [[ -f "$GPS_TRANSITIONS_MIGRATION" ]] || fail "missing production GPS transition migration: $GPS_TRANSITIONS_MIGRATION"
 [[ -f "$ASSIGNMENT_GUARD_MIGRATION" ]] || fail "missing production assignment guard migration: $ASSIGNMENT_GUARD_MIGRATION"
 [[ -f "$READINESS_RECONCILIATION_MIGRATION" ]] || fail "missing production readiness reconciliation migration: $READINESS_RECONCILIATION_MIGRATION"
+[[ -f "$CANCELLATION_MIGRATION" ]] || fail "missing production cancellation migration: $CANCELLATION_MIGRATION"
 command -v psql >/dev/null 2>&1 || fail "psql is required"
 
 PSQL=(psql -X -v ON_ERROR_STOP=1)
@@ -104,7 +106,10 @@ CREATE TABLE public.sjelle_rides (
   vehicle_type text NOT NULL,
   status text NOT NULL,
   driver_id uuid,
-  accepted_at timestamptz
+  accepted_at timestamptz,
+  customer_id uuid,
+  cancelled_at timestamptz,
+  updated_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE public.sjelle_food_orders (
@@ -150,6 +155,9 @@ CREATE TABLE public.sjelle_audit_logs (
   metadata jsonb NOT NULL
 );
 SQL
+
+# Install the production customer cancellation RPC in the disposable schema.
+"${PSQL[@]}" -f "$CANCELLATION_MIGRATION"
 
 # Install the production availability RPC and final-assignment guard function.
 # Readiness reconciliation and dispatch are installed after fixture construction.
