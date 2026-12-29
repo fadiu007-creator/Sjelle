@@ -212,6 +212,9 @@ function chooseService(service) {
 
 tabs.forEach(tab => tab.addEventListener("click", () => chooseService(tab.dataset.service)));
 citySelect.addEventListener("change", () => {
+  // A quote belongs to the city used to calculate it. Invalidate both visible
+  // quotes and in-flight quote requests before switching service context.
+  invalidateRideQuote();
   state.selectedCity = citySelect.value;
   updateCityStatus();
   loadRestaurants();
