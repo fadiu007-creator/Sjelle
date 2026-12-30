@@ -330,6 +330,8 @@ try {
   });
   let secondQuoteStartedResolve;
   const secondQuoteStarted = new Promise(resolve => { secondQuoteStartedResolve = resolve; });
+  let cityChangeQuoteStartedResolve;
+  const cityChangeQuoteStarted = new Promise(resolve => { cityChangeQuoteStartedResolve = resolve; });
   await page.route(`${apiOrigin}/ride-quotes`, async route => {
     rideApi.quoteRequests += 1;
     const quoteNumber = rideApi.quoteRequests;
@@ -337,10 +339,14 @@ try {
     rideApi.quoteBodies.push(requestBody);
     assert.equal(requestBody.city, "ferizaj", "ride quote must use the selected city");
     assert.equal(requestBody.vehicle_type, "standard", "ride quote must send the selected vehicle type");
-    const quoteId = ["44444444-4444-4444-8444-444444444444", "66666666-6666-4666-8666-666666666666", "77777777-7777-4777-8777-777777777777", "88888888-8888-4888-8888-888888888888", "99999999-9999-4999-8999-999999999999", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"][quoteNumber - 1];
+    const quoteId = ["44444444-4444-4444-8444-444444444444", "66666666-6666-4666-8666-666666666666", "77777777-7777-4777-8777-777777777777", "88888888-8888-4888-8888-888888888888", "99999999-9999-4999-8999-999999999999", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"][quoteNumber - 1];
     rideApi.latestQuoteId = quoteId;
     if (quoteNumber === 2) {
       secondQuoteStartedResolve();
+      await new Promise(resolve => setTimeout(resolve, 300));
+    }
+    if (quoteNumber === 7) {
+      cityChangeQuoteStartedResolve();
       await new Promise(resolve => setTimeout(resolve, 300));
     }
     return route.fulfill({
@@ -539,6 +545,18 @@ try {
   await page.locator("#my-rides").getByText("Po kërkohet shofer").waitFor({ state: "visible" });
   await page.locator("#account-close").click();
   assert.equal(rideApi.bookingKeys.length, 3, "the active-ride conflict must reach the booking API exactly once");
+
+  // A city switch while a quote is in flight must invalidate the response from
+  // the old city before it can restore a confirmation button.
+  await quoteSubmit.click();
+  await cityChangeQuoteStarted;
+  await page.locator("#city-select").selectOption("prishtina");
+  assert.equal(await quoteConfirm.count(), 0, "changing city must immediately remove the old-city booking confirmation");
+  await page.waitForTimeout(450);
+  assert.equal(await quoteConfirm.count(), 0, "a late quote response for the previous city must not restore a booking action");
+  assert.match(await page.locator("#ride-quote-message").textContent(), /ndryshuan gjatë llogaritjes/i);
+  assert.equal(rideApi.quoteRequests, 7, "the city-switch race must issue exactly one additional quote request");
+  await page.locator("#city-select").selectOption("ferizaj");
 
   await page.locator("#account-open").click();
   console.log("PASS ride flow validates coordinates, ignores out-of-order geocoding, fails closed on missing/expired quote expiry, invalidates changed addresses/vehicles, retries booking idempotently, blocks a second active ride and opens the existing trip");
