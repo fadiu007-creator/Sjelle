@@ -564,6 +564,9 @@ try {
   rideApi.ride.status = "driver_assigned";
   let locationRequestCount = 0;
   const locationWaiters = new Map();
+  let releaseDelayedLocationResponse;
+  let delayedLocationStartedResolve;
+  const delayedLocationStarted = new Promise(resolve => { delayedLocationStartedResolve = resolve; });
   const waitForLocationCount = count => locationRequestCount >= count
     ? Promise.resolve()
     : new Promise(resolve => locationWaiters.set(count, resolve));
@@ -578,6 +581,13 @@ try {
     }
     if (locationRequestCount === 2) {
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ data: { available: false } }) });
+    }
+    if (locationRequestCount === 5) {
+      delayedLocationStartedResolve();
+      await new Promise(resolve => { releaseDelayedLocationResponse = resolve; });
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ data: {
+        available: true, latitude: 42.372, longitude: 21.156, accuracy_m: 12, recorded_at: new Date().toISOString(),
+      } }) });
     }
     return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: { code: "DRIVER_LOCATION_UNAVAILABLE" } }) });
   });
@@ -633,9 +643,23 @@ try {
   await waitForLocationCount(4);
   await page.waitForFunction(() => window.__sjelleTrackingMaps[0].layers.filter(layer => layer.kind === "driver").length === 0);
   assert.match(await page.locator("#my-rides").textContent(), /Vendndodhja live s’është e disponueshme/i, "an API error must also clear the last precise driver location");
+
+  // A location response arriving after the customer closes the account dialog
+  // must not restore a precise driver pin into a hidden trip view.
+  await page.evaluate(() => window.__sjelleTrackingCallbacks[0]());
+  await delayedLocationStarted;
+  await page.locator("#account-close").click();
+  await page.locator("#account-dialog").waitFor({ state: "hidden" });
+  releaseDelayedLocationResponse();
+  await page.waitForTimeout(100);
+  assert.equal(await page.evaluate(() => window.__sjelleTrackingMaps[0].layers.filter(layer => layer.kind === "driver").length), 0, "a late location response after the trip view closes must not restore the driver marker");
+  await page.evaluate(() => window.__sjelleTrackingCallbacks[0]());
+  await page.waitForTimeout(50);
+  assert.equal(locationRequestCount, 5, "closed trip views must not start another precise location request");
+
   await page.evaluate(() => { window.setInterval = window.__sjelleOriginalSetInterval; });
   await page.unroute(`${apiOrigin}/rides/${rideApi.ride.id}/driver-location`);
-  console.log("PASS customer live tracking removes stale/revoked driver pins, rejects delayed responses and clears the marker on API errors");
+  console.log("PASS customer live tracking removes stale/revoked pins, ignores responses after the trip view closes, stops polling while hidden and clears markers on API errors");
 
   await page.unroute(`${apiOrigin}/auth/login`);
   await page.unroute(`${apiOrigin}/auth/refresh`);
