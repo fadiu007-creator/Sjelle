@@ -1293,6 +1293,49 @@ test("customer live-location requests stop exposing coordinates after a ride end
   }
 });
 
+test("customer live-location requests revalidate ride status after the location read", async () => {
+  const originalFetch = globalThis.fetch;
+  const rideId = "33333333-3333-4333-8333-333333333333";
+  const customerId = "11111111-1111-4111-8111-111111111111";
+  const driverId = "22222222-2222-4222-8222-222222222222";
+  let rideReads = 0;
+  let locationReads = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/auth/v1/user")) return new Response(JSON.stringify({ id: customerId }), { status: 200 });
+    if (url.includes("sjelle_rides?id=eq." + rideId) && url.includes("customer_id=eq." + customerId)) {
+      rideReads += 1;
+      const status = rideReads === 1 ? "in_progress" : "completed";
+      return new Response(JSON.stringify([{ id: rideId, driver_id: driverId, status }]), { status: 200 });
+    }
+    if (url.includes("sjelle_driver_locations?")) {
+      locationReads += 1;
+      const timestamp = new Date().toISOString();
+      return new Response(JSON.stringify([{
+        latitude: 42.3702, longitude: 21.1553, heading_degrees: 90,
+        accuracy_m: 12, recorded_at: timestamp, updated_at: timestamp,
+      }]), { status: 200 });
+    }
+    throw new Error("Unexpected database request: " + url);
+  }) as typeof fetch;
+  try {
+    const response = await callWorker(new Request("https://sjelle.test/api/v1/rides/" + rideId + "/driver-location", {
+      headers: { authorization: "Bearer test-token" },
+    }), {
+      SUPABASE_URL: "https://example.supabase.co",
+      SUPABASE_PUBLISHABLE_KEY: "test-publishable",
+      SUPABASE_SERVICE_ROLE_KEY: "test-service-role",
+    });
+    const body = await response.json() as { data: { available: boolean; latitude?: number } };
+    assert.equal(response.status, 200);
+    assert.deepEqual(body.data, { available: false });
+    assert.equal(rideReads, 2, "ride authorization must be revalidated after the location query");
+    assert.equal(locationReads, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("customer live-location requests return only fresh coordinates for their active ride", async () => {
   const originalFetch = globalThis.fetch;
   const rideId = "33333333-3333-4333-8333-333333333333";
