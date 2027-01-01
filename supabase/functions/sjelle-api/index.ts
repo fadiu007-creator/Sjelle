@@ -1403,6 +1403,22 @@ const worker = {
           + "&select=latitude,longitude,heading_degrees,accuracy_m,recorded_at,updated_at&limit=1");
         if (!locResponse.ok) return response({ error: { code: "DRIVER_LOCATION_UNAVAILABLE", request_id: requestId } }, 503, requestId, origin, env);
         const locations = await parseJson(locResponse) as Array<{latitude:number;longitude:number;heading_degrees:number|null;accuracy_m:number|null;recorded_at:string;updated_at:string}>;
+
+        // Re-check authorization after the location read. A ride may complete or
+        // be cancelled while the service-role location query is in flight.
+        const finalRideResponse = await databaseRequest(env,
+          "sjelle_rides?id=eq." + encodeURIComponent(ride.id)
+          + "&customer_id=eq." + encodeURIComponent(user.id)
+          + "&select=id,driver_id,status&limit=1");
+        if (!finalRideResponse.ok) return response({ error: { code: "RIDE_TRACKING_UNAVAILABLE", request_id: requestId } }, 503, requestId, origin, env);
+        const finalRides = await parseJson(finalRideResponse) as Array<{id:string;driver_id:string|null;status:string}>;
+        const finalRide = finalRides[0];
+        if (!finalRide
+          || finalRide.driver_id !== ride.driver_id
+          || !["driver_assigned","driver_arriving","driver_arrived","in_progress"].includes(finalRide.status)) {
+          return response({ data: { available: false } }, 200, requestId, origin, env);
+        }
+
         const location = locations[0];
         const recordedAt = location ? Date.parse(location.recorded_at) : Number.NaN;
         const updatedAt = location ? Date.parse(location.updated_at) : Number.NaN;
